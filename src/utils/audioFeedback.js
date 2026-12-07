@@ -244,3 +244,41 @@ export function playCriticalAlertSiren() {
   } catch (e) {}
 }
 
+/**
+ * Efek suara pendek saat gembok tahap/Jobsheet terbuka (mengikuti state.volume)
+ */
+export function playUnlock() {
+  if (!state || state.volume === 0) return;
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const vol = (state.volume / 100) * 0.14;
+
+    const o1 = ctx.createOscillator();
+    const g1 = ctx.createGain();
+    o1.type = 'triangle';
+    o1.frequency.setValueAtTime(523.25, now);
+    g1.gain.setValueAtTime(0.001, now);
+    g1.gain.linearRampToValueAtTime(vol, now + 0.01);
+    g1.gain.linearRampToValueAtTime(0.0001, now + 0.10);
+    o1.connect(g1);
+    g1.connect(ctx.destination);
+    o1.start(now);
+    o1.stop(now + 0.11);
+
+    const o2 = ctx.createOscillator();
+    const g2 = ctx.createGain();
+    o2.type = 'sine';
+    o2.frequency.setValueAtTime(783.99, now + 0.09);
+    g2.gain.setValueAtTime(0.001, now + 0.09);
+    g2.gain.linearRampToValueAtTime(vol * 1.15, now + 0.11);
+    g2.gain.linearRampToValueAtTime(0.0001, now + 0.28);
+    o2.connect(g2);
+    g2.connect(ctx.destination);
+    o2.start(now + 0.09);
+    o2.stop(now + 0.30);
+  } catch (e) {}
+}
+

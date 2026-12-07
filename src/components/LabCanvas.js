@@ -10,14 +10,40 @@ import { compBox, pinAbs, pinExit, routeOrthogonal, roundedPath, snap as gridSna
 import { moveSegment, insertJog, anchorsFromPath } from '../utils/wireManual.js';
 import { computeLanes, displayPath } from '../utils/wireLanes.js';
 import { placeMenu } from '../utils/menuPlacement.js';
+import { MIN_COMPONENT_GAP, hasSpacingConflict, findNearestFreePosition } from '../utils/componentSpacing.js';
+import { preloadRealisticAssets } from '../data/realisticAssets.js';
+
+// Daftar komponen yang dapat ditekan/di-toggle siswa saat simulasi
+export const TOGGLEABLE_COMPONENT_TYPES = new Set([
+  'MCB_1P',
+  'MCB_3P',
+  'PanelPHB',
+  'SwitchSingle',
+  'SwitchDouble',
+  'SwitchWay3',
+  'SwitchCross'
+]);
+
+export function isToggleableComponent(type) {
+  return TOGGLEABLE_COMPONENT_TYPES.has(type);
+}
 
 // Holds intermediate drawing wire state
 let drawingWire = null; // { from: {type, componentId, pinName, x, y}, path: [{x,y}], tempEnd: {x,y} }
 let activeDragComponentId = null;
+let dragStartPos = null;
+let dragPointerStart = null;
+let dragThresholdPassed = false;
+let dragIsTouch = false;
+let dragOtherTargets = null;
+let latestDragCoords = null;
+let dragRafPending = false;
+let _dragSnapAnimRaf = null;
 let dragOffset = { x: 0, y: 0 };
 let isPanning = false;
 let panStart = { x: 0, y: 0 };
 let pendingTap = null;
+let pendingToggleTap = null;
 let selectedPaletteType = null; // For mobile tap-to-place
 let activeDragWaypoint = null; // { wireId, wpId: string }
 let activeDragSegment = null; // { wireId, segIndex, startPath, currentPath, startCoord, orient }
@@ -82,15 +108,70 @@ export function resetAnnouncedErrorAlerts() {
 
 let _winAC = null;
 
+function updateGuideLines(gx = null, gy = null, strokeW = '1') {
+  if (!_canvasWrapper) return;
+  const lineX = _canvasWrapper.querySelector('#guide-line-x');
+  const lineY = _canvasWrapper.querySelector('#guide-line-y');
+  if (lineX) {
+    if (gx !== null) {
+      lineX.setAttribute('x1', gx);
+      lineX.setAttribute('y1', '-3000');
+      lineX.setAttribute('x2', gx);
+      lineX.setAttribute('y2', '5000');
+      lineX.setAttribute('stroke-width', strokeW);
+      lineX.style.display = '';
+    } else {
+      lineX.style.display = 'none';
+    }
+  }
+  if (lineY) {
+    if (gy !== null) {
+      lineY.setAttribute('x1', '-3000');
+      lineY.setAttribute('y1', gy);
+      lineY.setAttribute('x2', '5000');
+      lineY.setAttribute('y2', gy);
+      lineY.setAttribute('stroke-width', strokeW);
+      lineY.style.display = '';
+    } else {
+      lineY.style.display = 'none';
+    }
+  }
+}
+
+function updateUndoRedoButtonsDOM() {
+  const btnUndo = document.getElementById('btn-undo');
+  const btnRedo = document.getElementById('btn-redo');
+  if (btnUndo) {
+    btnUndo.disabled = state.historyIndex <= 0;
+    btnUndo.style.opacity = state.historyIndex <= 0 ? '0.5' : '1';
+    btnUndo.style.pointerEvents = state.historyIndex <= 0 ? 'none' : '';
+  }
+  if (btnRedo) {
+    btnRedo.disabled = state.historyIndex >= state.history.length - 1;
+    btnRedo.style.opacity = state.historyIndex >= state.history.length - 1 ? '0.5' : '1';
+    btnRedo.style.pointerEvents = state.historyIndex >= state.history.length - 1 ? 'none' : '';
+  }
+}
+
 // State reset helper for canvas dragging & panning interactions
 function resetInteractionState() {
   activeDragComponentId = null;
+  dragStartPos = null;
+  dragPointerStart = null;
+  dragThresholdPassed = false;
+  dragOtherTargets = null;
+  latestDragCoords = null;
+  dragRafPending = false;
   activeDragWaypoint = null;
   activeDragSegment = null;
   isPanning = false;
   pendingTap = null;
-  const guideGroup = _canvasWrapper && _canvasWrapper.querySelector('#guide-lines');
-  if (guideGroup) guideGroup.innerHTML = '';
+  pendingToggleTap = null;
+  if (_dragSnapAnimRaf) {
+    cancelAnimationFrame(_dragSnapAnimRaf);
+    _dragSnapAnimRaf = null;
+  }
+  updateGuideLines(null, null);
 }
 
 function checkShowSegToast(wire) {
@@ -155,6 +236,54 @@ function renderSegHandlesHTML(wire, path) {
   return html;
 }
 
+function getObjectBoundingBox(selectedType, selectedId) {
+  const zoom = state.canvas.zoom || 1;
+  const pan = state.canvas.pan || { x: 0, y: 0 };
+
+  if (selectedType === 'component') {
+    const comp = state.canvas.components.find(c => c.id === selectedId);
+    if (!comp) return null;
+    const info = COMPONENT_TYPES[comp.type] || { width: 80, height: 80 };
+    const rot = comp.rotation || 0;
+    let w = info.width;
+    let h = info.height;
+    if (rot === 90 || rot === 270) {
+      const temp = w; w = h; h = temp;
+    }
+    const cx = comp.x + info.width / 2;
+    const cy = comp.y + info.height / 2;
+    const x1 = cx - w / 2;
+    const y1 = cy - h / 2;
+    const x2 = cx + w / 2;
+    const y2 = cy + h / 2;
+    return [
+      x1 * zoom + pan.x,
+      y1 * zoom + pan.y,
+      x2 * zoom + pan.x,
+      y2 * zoom + pan.y
+    ];
+  } else if (selectedType === 'wire') {
+    const wire = state.canvas.wires.find(w => w.id === selectedId);
+    if (!wire || !wire.path || wire.path.length === 0) return null;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const pt of wire.path) {
+      if (pt.x < minX) minX = pt.x;
+      if (pt.y < minY) minY = pt.y;
+      if (pt.x > maxX) maxX = pt.x;
+      if (pt.y > maxY) maxY = pt.y;
+    }
+    if (!Number.isFinite(minX)) return null;
+    const PAD = 10;
+    return [
+      minX * zoom + pan.x - PAD,
+      minY * zoom + pan.y - PAD,
+      maxX * zoom + pan.x + PAD,
+      maxY * zoom + pan.y + PAD
+    ];
+  }
+  return null;
+}
+
 function _updateContextMenuPosition() {
   if (!_canvasWrapper) return;
   const menu = _canvasWrapper.querySelector('.context-menu');
@@ -163,23 +292,7 @@ function _updateContextMenuPosition() {
   const selectedType = state.canvas.selectedType;
   if (!selectedId) return;
 
-  const zoom = state.canvas.zoom;
-  const pan = state.canvas.pan;
-  let objBox = null;
-
-  if (selectedType === 'component') {
-    const comp = state.canvas.components.find(c => c.id === selectedId);
-    if (!comp) return;
-    const info = COMPONENT_TYPES[comp.type] || { width: 80, height: 80 };
-    objBox = [comp.x * zoom + pan.x, comp.y * zoom + pan.y, (comp.x + info.width) * zoom + pan.x, (comp.y + info.height) * zoom + pan.y];
-  } else if (selectedType === 'wire') {
-    const wire = state.canvas.wires.find(w => w.id === selectedId);
-    if (!wire || !wire.path || wire.path.length === 0) return;
-    const midIdx = Math.floor(wire.path.length / 2);
-    const mx = wire.path[midIdx].x * zoom + pan.x;
-    const my = wire.path[midIdx].y * zoom + pan.y;
-    objBox = [mx - 14, my - 14, mx + 14, my + 14];
-  }
+  const objBox = getObjectBoundingBox(selectedType, selectedId);
   if (!objBox) return;
   menu.dataset.obj = objBox.join(',');
   positionContextMenu(_canvasWrapper);
@@ -368,12 +481,45 @@ export function getAvailablePaletteItems(jobsheetId) {
     case 'js7':
       return PALETTE_ITEMS.filter(i => ['Source_1P', 'MCB_1P', 'SwitchSingle', 'Lamp', 'Socket'].includes(i.type));
     case 'js8':
-      return PALETTE_ITEMS.filter(i => ['Source_3P', 'MCB_3P', 'MCB_1P', 'PanelPHB', 'Lamp', 'TerminalBlock'].includes(i.type));
+      return PALETTE_ITEMS.filter(i => ['Source_3P', 'MCB_3P', 'MCB_1P', 'PanelPHB', 'Lamp', 'Socket', 'TerminalBlock'].includes(i.type));
     default:
       return PALETTE_ITEMS;
   }
 }
 
+
+let _fontsReadyWaited = false;
+
+/**
+ * Menunggu kesiapan font web (maksimal 1,5 detik) pada render kanvas pertama
+ * dan memanaskan cache foto komponen sebelum menggambar SVG.
+ * @param {HTMLElement} wrapper - Elemen container kanvas
+ */
+export function renderLabCanvasWhenReady(wrapper) {
+  if (!wrapper) return;
+  preloadRealisticAssets();
+
+  if (_fontsReadyWaited || typeof document === 'undefined' || !document.fonts || document.fonts.status === 'loaded') {
+    _fontsReadyWaited = true;
+    renderLabCanvas(wrapper);
+    return;
+  }
+
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    _fontsReadyWaited = true;
+    if (wrapper.isConnected) {
+      renderLabCanvas(wrapper);
+    }
+  };
+
+  Promise.race([
+    document.fonts.ready,
+    new Promise(resolve => setTimeout(resolve, 1500))
+  ]).then(finish, finish);
+}
 
 // Main Render Function for Interactive Canvas
 export function renderLabCanvas(wrapper) {
@@ -387,6 +533,10 @@ export function renderLabCanvas(wrapper) {
   _canvasWrapper = wrapper;
 
   const canvas = state.canvas;
+  if (canvas.interactOnly) {
+    drawingWire = null;
+    selectedPaletteType = null;
+  }
   const components = canvas.components;
   const wires = canvas.wires;
   const zoom = canvas.zoom;
@@ -455,10 +605,12 @@ export function renderLabCanvas(wrapper) {
     });
   }
 
+  const interactOnlyClass = canvas.interactOnly ? 'lab-canvas--interact-only' : '';
+
   // Draw SVG Workspace
   // NOTE: touch-action:none prevents browser scroll/zoom interference during canvas interactions
   let svgHTML = `
-    <svg class="interactive-canvas ${drawingWire ? 'drawing-wire' : ''}" id="lab-svg" width="100%" height="100%" style="touch-action:none;">
+    <svg class="interactive-canvas ${drawingWire ? 'drawing-wire' : ''} ${interactOnlyClass}" id="lab-svg" width="100%" height="100%" style="touch-action:none;">
       <!-- Grid pattern definitions -->
       <defs>
         <pattern id="grid-minor" width="20" height="20" patternUnits="userSpaceOnUse"
@@ -478,7 +630,10 @@ export function renderLabCanvas(wrapper) {
       <!-- Transforming Canvas Group -->
       <g id="viewport" transform="translate(${pan.x}, ${pan.y}) scale(${zoom})">
         <!-- Alignment Guide Lines -->
-        <g id="guide-lines" style="pointer-events:none;"></g>
+        <g id="guide-lines" style="pointer-events:none;">
+          <line id="guide-line-x" stroke="var(--accent-color)" stroke-dasharray="4 3" opacity="0.7" style="display:none;" />
+          <line id="guide-line-y" stroke="var(--accent-color)" stroke-dasharray="4 3" opacity="0.7" style="display:none;" />
+        </g>
 
         <!-- Orthogonal Wire Guide Lines -->
         <g id="wire-ortho-guides" style="pointer-events:none;"></g>
@@ -511,7 +666,7 @@ export function renderLabCanvas(wrapper) {
     </svg>
 
     <!-- Context Floating Menu -->
-    ${renderContextMenu()}
+    ${canvas.interactOnly ? '' : renderContextMenu()}
 
     <!-- Educational toast for orthogonal wire bend manipulation -->
     <div id="canvas-wire-toast" class="canvas-toast ${_segToastActive ? 'show' : ''}" role="status" aria-live="polite">
@@ -520,6 +675,7 @@ export function renderLabCanvas(wrapper) {
     </div>
 
     <!-- Active drawing overlay guide — always present, visibility toggled by class -->
+    ${canvas.interactOnly ? '' : `
     <div id="drawing-overlay" class="canvas-drawing-overlay" style="display: ${drawingWire ? 'flex' : 'none'};">
       <span><i class="bi bi-pencil-square" style="margin-right: 6px;"></i>Sedang menggambar kabel...</span>
       <div class="drawing-overlay-actions">
@@ -531,6 +687,7 @@ export function renderLabCanvas(wrapper) {
         </button>
       </div>
     </div>
+    `}
   `;
 
   wrapper.innerHTML = svgHTML;
@@ -762,9 +919,10 @@ function renderComponent(comp, errorIds = null, warningIds = null) {
   const hasWarning = warningIds && warningIds.has(comp.id);
   const hasSolution = state.canvas.highlightedComponentIds && state.canvas.highlightedComponentIds.includes(comp.id);
   const statusClass = hasError ? 'comp-has-error' : (hasSolution ? 'comp-has-solution' : (hasWarning ? 'comp-has-warning' : ''));
+  const toggleableClass = isToggleableComponent(comp.type) ? 'is-toggleable' : '';
 
   let html = `
-    <g class="svg-component-node ${statusClass} ${isSelected ? 'selected' : ''}" 
+    <g class="svg-component-node ${statusClass} ${toggleableClass} ${isSelected ? 'selected' : ''}" 
        id="${comp.id}" 
        transform="translate(${comp.x}, ${comp.y}) rotate(${rot}, ${typeInfo.width / 2}, ${typeInfo.height / 2})">
        
@@ -994,9 +1152,118 @@ export function positionContextMenu(wrapper = _canvasWrapper) {
   const wr = wrapper.getBoundingClientRect(), m = menu.getBoundingClientRect();
   const [l, t, r, b] = menu.dataset.obj.split(',').map(Number);
   const obj = { l: l + wr.left, t: t + wr.top, r: r + wr.left, b: b + wr.top };
+
+  // 1. Kartu peringatan dan pill
   const avoid = [...document.querySelectorAll('#alerts-overlay .alert-card, #alerts-overlay .alerts-pill')]
     .filter(el => el.offsetParent !== null)
     .map(el => { const q = el.getBoundingClientRect(); return { l: q.left - 8, t: q.top - 8, r: q.right + 8, b: q.bottom + 8 }; });
+
+  // 2. Tombol zoom floating di kanvas
+  const zoomEl = wrapper.querySelector('.zoom-controls-floating') || document.querySelector('.zoom-controls-floating');
+  if (zoomEl && zoomEl.offsetParent !== null) {
+    const zq = zoomEl.getBoundingClientRect();
+    avoid.push({ l: zq.left - 8, t: zq.top - 8, r: zq.right + 8, b: zq.bottom + 8 });
+  }
+
+  // 3. Area tambahan yang dihindari: bounding box semua objek yang sedang disorot
+  // (highlightedComponentIds dan relatedIds peringatan aktif) beserta kabel yang tersambung padanya.
+  const zoom = state.canvas.zoom || 1;
+  const pan = state.canvas.pan || { x: 0, y: 0 };
+  const selectedId = state.canvas.selectedId;
+  const selectedType = state.canvas.selectedType;
+
+  const highlightedCompIds = new Set();
+  const highlightedWireIds = new Set();
+
+  if (Array.isArray(state.canvas.highlightedComponentIds)) {
+    state.canvas.highlightedComponentIds.forEach(id => {
+      if (id) highlightedCompIds.add(id);
+    });
+  }
+
+  const activeAlerts = (state.canvas.alerts && state.canvas.alerts.length > 0)
+    ? state.canvas.alerts
+    : (state.canvas.blockingErrors || []);
+
+  activeAlerts.forEach(alert => {
+    if (Array.isArray(alert.relatedIds)) {
+      alert.relatedIds.forEach(id => {
+        if (!id) return;
+        if (state.canvas.components.some(c => c.id === id)) {
+          highlightedCompIds.add(id);
+        } else if (state.canvas.wires.some(w => w.id === id)) {
+          highlightedWireIds.add(id);
+        }
+      });
+    }
+  });
+
+  // Untuk komponen, kumpulkan kabel yang tersambung padanya
+  const compIdsForWires = new Set(highlightedCompIds);
+  if (selectedType === 'component' && selectedId) {
+    compIdsForWires.add(selectedId);
+  }
+
+  // Tambahkan semua kabel yang tersambung ke komponen yang disorot / dipilih
+  state.canvas.wires.forEach(w => {
+    if (highlightedWireIds.has(w.id)) return;
+    const fromCompId = w.from?.componentId;
+    const toCompId = w.to?.componentId;
+    if ((fromCompId && compIdsForWires.has(fromCompId)) || (toCompId && compIdsForWires.has(toCompId))) {
+      highlightedWireIds.add(w.id);
+    }
+  });
+
+  // Objek yang sedang dipilih (selectedId) adalah obj utama, jangan diduplikasi di avoid
+  if (selectedType === 'component') {
+    highlightedCompIds.delete(selectedId);
+  } else if (selectedType === 'wire') {
+    highlightedWireIds.delete(selectedId);
+  }
+
+  // Masukkan bounding box komponen yang disorot ke avoid
+  highlightedCompIds.forEach(compId => {
+    const comp = state.canvas.components.find(c => c.id === compId);
+    if (!comp) return;
+    const info = COMPONENT_TYPES[comp.type] || { width: 80, height: 80 };
+    const rot = comp.rotation || 0;
+    let w = info.width;
+    let h = info.height;
+    if (rot === 90 || rot === 270) {
+      const temp = w; w = h; h = temp;
+    }
+    const cx = comp.x + info.width / 2;
+    const cy = comp.y + info.height / 2;
+    const padComp = 8;
+    avoid.push({
+      l: (cx - w / 2) * zoom + pan.x + wr.left - padComp,
+      t: (cy - h / 2) * zoom + pan.y + wr.top - padComp,
+      r: (cx + w / 2) * zoom + pan.x + wr.left + padComp,
+      b: (cy + h / 2) * zoom + pan.y + wr.top + padComp
+    });
+  });
+
+  // Masukkan bounding box kabel yang disorot/tersambung ke avoid
+  highlightedWireIds.forEach(wireId => {
+    const wire = state.canvas.wires.find(w => w.id === wireId);
+    if (!wire || !wire.path || wire.path.length === 0) return;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const pt of wire.path) {
+      if (pt.x < minX) minX = pt.x;
+      if (pt.y < minY) minY = pt.y;
+      if (pt.x > maxX) maxX = pt.x;
+      if (pt.y > maxY) maxY = pt.y;
+    }
+    if (!Number.isFinite(minX)) return;
+    const padWire = 8;
+    avoid.push({
+      l: minX * zoom + pan.x + wr.left - padWire,
+      t: minY * zoom + pan.y + wr.top - padWire,
+      r: maxX * zoom + pan.x + wr.left + padWire,
+      b: maxY * zoom + pan.y + wr.top + padWire
+    });
+  });
+
   const p = placeMenu(obj, { w: m.width, h: m.height }, { l: wr.left, t: wr.top, r: wr.right, b: wr.bottom }, avoid);
   menu.style.transform = 'none';
   menu.style.left = (p.x - wr.left) + 'px';
@@ -1005,6 +1272,7 @@ export function positionContextMenu(wrapper = _canvasWrapper) {
 
 // Renders the floating context menu for deletions/rotation
 function renderContextMenu() {
+  if (state.canvas.interactOnly) return '';
   const selectedId = state.canvas.selectedId;
   const selectedType = state.canvas.selectedType;
   
@@ -1015,7 +1283,7 @@ function renderContextMenu() {
   
   let itemX = 0;
   let itemY = 0;
-  let objBox = null;
+  const objBox = getObjectBoundingBox(selectedType, selectedId);
   
   const zoom = state.canvas.zoom;
   const pan = state.canvas.pan;
@@ -1024,23 +1292,29 @@ function renderContextMenu() {
   if (selectedType === 'component') {
     const comp = state.canvas.components.find(c => c.id === selectedId);
     if (!comp) return '';
-    const info = COMPONENT_TYPES[comp.type] || { width: 80, height: 80 };
     itemLabel = getComponentLabel(comp, state.canvas.components);
-    // Position menu above the component
-    itemX = comp.x * zoom + pan.x + (info.width * zoom) / 2;
-    itemY = comp.y * zoom + pan.y - 45;
-    objBox = [comp.x * zoom + pan.x, comp.y * zoom + pan.y, (comp.x + info.width) * zoom + pan.x, (comp.y + info.height) * zoom + pan.y];
+    // Position menu above the component (overridden by positionContextMenu)
+    if (objBox) {
+      itemX = (objBox[0] + objBox[2]) / 2;
+      itemY = objBox[1] - 45;
+    } else {
+      const info = COMPONENT_TYPES[comp.type] || { width: 80, height: 80 };
+      itemX = comp.x * zoom + pan.x + (info.width * zoom) / 2;
+      itemY = comp.y * zoom + pan.y - 45;
+    }
   } else if (selectedType === 'wire') {
     const wire = state.canvas.wires.find(w => w.id === selectedId);
     if (!wire || wire.path.length === 0) return '';
     itemLabel = getWireLabel(wire, state.canvas.components);
-    // Position at wire midpoint
-    const midIdx = Math.floor(wire.path.length / 2);
-    const mx = wire.path[midIdx].x * zoom + pan.x;
-    const my = wire.path[midIdx].y * zoom + pan.y;
-    itemX = mx;
-    itemY = my - 45;
-    objBox = [mx - 14, my - 14, mx + 14, my + 14];
+    // Position at wire bounding box center (overridden by positionContextMenu)
+    if (objBox) {
+      itemX = (objBox[0] + objBox[2]) / 2;
+      itemY = objBox[1] - 45;
+    } else {
+      const midIdx = Math.floor(wire.path.length / 2);
+      itemX = wire.path[midIdx].x * zoom + pan.x;
+      itemY = wire.path[midIdx].y * zoom + pan.y - 45;
+    }
   }
   
   // Style wrapper
@@ -1086,6 +1360,276 @@ function renderContextMenu() {
       </div>
     </div>
   `;
+}
+
+// Helper: delete currently selected component or wire (with confirm for power source)
+async function deleteSelectedObject() {
+  const selId = state.canvas.selectedId;
+  const selType = state.canvas.selectedType;
+  if (!selId) return;
+
+  if (selType === 'component') {
+    const comp = state.canvas.components.find(c => c.id === selId);
+    if (comp && comp.type.startsWith('Source_') && state.activeJobsheetId) {
+      const ok = await showConfirmDialog({
+        title: 'Hapus Sumber Listrik?',
+        message: 'Sumber bisa ditambahkan lagi dari palet.',
+        confirmText: 'Ya, Hapus'
+      });
+      if (!ok) return;
+    }
+    // Delete component and all connected wires
+    state.canvas.components = state.canvas.components.filter(c => c.id !== selId);
+    state.canvas.wires = state.canvas.wires.filter(w =>
+      !(w.from.type === 'pin' && w.from.componentId === selId) &&
+      !(w.to.type === 'pin' && w.to.componentId === selId)
+    );
+  } else if (selType === 'wire') {
+    state.canvas.wires = state.canvas.wires.filter(w => w.id !== selId);
+  }
+
+  state.canvas.selectedId = null;
+  state.canvas.selectedType = null;
+  state.canvas.alerts = [];
+  state.canvas.blockingErrors = [];
+  pushHistory();
+  updateState({ canvas: state.canvas });
+}
+
+function bindContextMenuListeners(menuEl) {
+  if (!menuEl) return;
+  const rotateBtn = menuEl.querySelector('#btn-context-rotate');
+  if (rotateBtn) {
+    rotateBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const compId = state.canvas.selectedId;
+      const comp = state.canvas.components.find(c => c.id === compId);
+      if (comp) {
+        const oldRot = comp.rotation || 0;
+        const oldX = comp.x;
+        const oldY = comp.y;
+        comp.rotation = (oldRot + 90) % 360;
+        if (hasSpacingConflict(comp, state.canvas.components, MIN_COMPONENT_GAP)) {
+          const freePos = findNearestFreePosition(comp, state.canvas.components, MIN_COMPONENT_GAP);
+          if (freePos) {
+            comp.x = freePos.x;
+            comp.y = freePos.y;
+            updateAttachedWires(comp);
+            pushHistory();
+            _applyComponentTransform(comp.id);
+            const attachedWireIds = getAttachedWireIds(comp);
+            attachedWireIds.forEach(id => _applyWirePath(id));
+            refreshWireDisplays();
+            updateUndoRedoButtonsDOM();
+            mountContextMenu(_canvasWrapper);
+          } else {
+            comp.rotation = oldRot;
+            comp.x = oldX;
+            comp.y = oldY;
+            showToast('Tidak cukup ruang untuk memutar komponen.');
+          }
+        } else {
+          updateAttachedWires(comp);
+          pushHistory();
+          _applyComponentTransform(comp.id);
+          const attachedWireIds = getAttachedWireIds(comp);
+          attachedWireIds.forEach(id => _applyWirePath(id));
+          refreshWireDisplays();
+          updateUndoRedoButtonsDOM();
+          mountContextMenu(_canvasWrapper);
+        }
+      }
+    });
+  }
+
+  const deleteBtn = menuEl.querySelector('#btn-context-delete');
+  if (deleteBtn) {
+    deleteBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      await deleteSelectedObject();
+    });
+  }
+
+  const replaceFuseBtn = menuEl.querySelector('#btn-context-replace-fuse');
+  if (replaceFuseBtn) {
+    replaceFuseBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const selId = state.canvas.selectedId;
+      const comp = state.canvas.components.find(c => c.id === selId);
+      if (comp && comp.type === 'Fuse') {
+        comp.state = comp.state || {};
+        comp.state.blown = false;
+
+        const freshErrors = detectAllErrors(state.canvas);
+        state.canvas.alerts = freshErrors;
+        state.canvas.blockingErrors = freshErrors;
+        renderAlertsHUD(freshErrors);
+
+        pushHistory();
+        _applyComponentTransform(comp.id);
+        updateUndoRedoButtonsDOM();
+        mountContextMenu(_canvasWrapper);
+      }
+    });
+  }
+
+  const toggleLabelsBtn = menuEl.querySelector('#btn-context-toggle-labels');
+  if (toggleLabelsBtn) {
+    toggleLabelsBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const selId = state.canvas.selectedId;
+      const comp = state.canvas.components.find(c => c.id === selId);
+      if (comp && comp.type === 'PanelPHB') {
+        comp.state = comp.state || {};
+        comp.state.labelsHidden = !comp.state.labelsHidden;
+        updateState({ canvas: state.canvas });
+      }
+    });
+  }
+
+  const orthoWireBtn = menuEl.querySelector('#btn-context-ortho-wire');
+  if (orthoWireBtn) {
+    orthoWireBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const selId = state.canvas.selectedId;
+      const wire = state.canvas.wires.find(w => w.id === selId);
+      if (wire && wire.from?.type === 'pin' && wire.to?.type === 'pin') {
+        playUIClick();
+        wire.mode = 'ortho';
+        const intermediatePts = wire.path.slice(1, -1);
+        wire.anchors = intermediatePts.map(p => ({ x: gridSnap(p.x), y: gridSnap(p.y) }));
+        recomputeOrthoWirePath(wire);
+        pushHistory();
+        updateState({ canvas: state.canvas });
+      }
+    });
+  }
+
+  const autoWireBtn = menuEl.querySelector('#btn-context-auto-wire');
+  if (autoWireBtn) {
+    autoWireBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const selId = state.canvas.selectedId;
+      const wire = state.canvas.wires.find(w => w.id === selId);
+      if (wire && wire.mode === 'ortho' && wire.manual) {
+        playUIClick();
+        wire.manual = false;
+        wire.anchors = [];
+        recomputeOrthoWirePath(wire);
+        pushHistory();
+        updateState({ canvas: state.canvas });
+      }
+    });
+  }
+}
+
+function mountContextMenu(wrapper = _canvasWrapper) {
+  if (!wrapper || state.canvas.interactOnly) return;
+  const existingMenu = wrapper.querySelector('.context-menu');
+  if (existingMenu) existingMenu.remove();
+
+  if (!state.canvas.selectedId) return;
+
+  const menuHtml = renderContextMenu();
+  if (!menuHtml) return;
+
+  const temp = document.createElement('div');
+  temp.innerHTML = menuHtml.trim();
+  const menuEl = temp.firstElementChild;
+  if (!menuEl) return;
+
+  wrapper.appendChild(menuEl);
+  bindContextMenuListeners(menuEl);
+  positionContextMenu(wrapper);
+}
+
+function performDragStep(coords) {
+  if (!activeDragComponentId) return;
+  const comp = state.canvas.components.find(c => c.id === activeDragComponentId);
+  if (!comp) return;
+
+  const typeInfo = COMPONENT_TYPES[comp.type] || { width: 80, height: 80 };
+  let rawX = coords.x - dragOffset.x;
+  let rawY = coords.y - dragOffset.y;
+
+  if (!dragIsTouch) {
+    // Desktop: snap to grid & snap to guide lines during drag
+    const snapGrid = state.canvas.snapToGrid !== false;
+    if (snapGrid) {
+      rawX = Math.round(rawX / 10) * 10;
+      rawY = Math.round(rawY / 10) * 10;
+    }
+    comp.x = rawX;
+    comp.y = rawY;
+
+    // Alignment guides
+    const zoom = state.canvas.zoom || 1;
+    const snapThreshold = 4 / zoom;
+    let matchedGuideX = null;
+    let matchedGuideY = null;
+
+    if (dragOtherTargets) {
+      const myPoints = [{ x: comp.x + typeInfo.width / 2, y: comp.y + typeInfo.height / 2 }];
+      if (typeInfo.pins) {
+        typeInfo.pins.forEach(pin => {
+          const pt = getRotatedPinCoords(comp, pin, typeInfo, comp.rotation || 0);
+          myPoints.push({ x: pt.x, y: pt.y });
+        });
+      }
+
+      let bestDiffX = null;
+      for (const pt of myPoints) {
+        for (const tx of dragOtherTargets.x) {
+          const diff = tx - pt.x;
+          if (Math.abs(diff) <= snapThreshold) {
+            if (bestDiffX === null || Math.abs(diff) < Math.abs(bestDiffX)) {
+              bestDiffX = diff;
+              matchedGuideX = tx;
+            }
+          }
+        }
+      }
+      if (bestDiffX !== null) comp.x += bestDiffX;
+
+      let bestDiffY = null;
+      for (const pt of myPoints) {
+        for (const ty of dragOtherTargets.y) {
+          const diff = ty - pt.y;
+          if (Math.abs(diff) <= snapThreshold) {
+            if (bestDiffY === null || Math.abs(diff) < Math.abs(bestDiffY)) {
+              bestDiffY = diff;
+              matchedGuideY = ty;
+            }
+          }
+        }
+      }
+      if (bestDiffY !== null) comp.y += bestDiffY;
+    }
+
+    const strokeW = (1 / (state.canvas.zoom || 1)).toFixed(2);
+    updateGuideLines(matchedGuideX, matchedGuideY, strokeW);
+  } else {
+    // Touch: precisely follow finger without snap
+    comp.x = rawX;
+    comp.y = rawY;
+    updateGuideLines(null, null);
+  }
+
+  // Attached wires
+  const attachedWireIds = getAttachedWireIds(comp);
+  updateAttachedWires(comp);
+
+  // Check minimum spacing conflict
+  const isConflict = hasSpacingConflict(comp, state.canvas.components, MIN_COMPONENT_GAP);
+
+  _applyComponentTransform(comp.id);
+  const compEl = _canvasWrapper?.querySelector(`#${comp.id}`);
+  if (compEl) {
+    compEl.classList.toggle('comp-too-close', isConflict);
+  }
+  attachedWireIds.forEach(id => _applyWirePath(id));
+  refreshWireDisplays();
+  positionContextMenu(_canvasWrapper);
 }
 
 // Render dynamic alarm cards onto screen wrapper with interactive click-to-focus
@@ -1247,8 +1791,10 @@ export function focusOnCanvasObject(targetId) {
     
     state.canvas.pan.x = Math.round(getFreeCenterX(wrapW, wrapRect) - centerX * zoom);
     state.canvas.pan.y = Math.round((wrapH / 2) - centerY * zoom);
-    state.canvas.selectedId = comp.id;
-    state.canvas.selectedType = 'component';
+    if (!state.canvas.interactOnly) {
+      state.canvas.selectedId = comp.id;
+      state.canvas.selectedType = 'component';
+    }
     
     playWarning();
     updateState({ canvas: state.canvas });
@@ -1266,8 +1812,10 @@ export function focusOnCanvasObject(targetId) {
 
     state.canvas.pan.x = Math.round(getFreeCenterX(wrapW, wrapRect) - midPt.x * zoom);
     state.canvas.pan.y = Math.round((wrapH / 2) - midPt.y * zoom);
-    state.canvas.selectedId = wire.id;
-    state.canvas.selectedType = 'wire';
+    if (!state.canvas.interactOnly) {
+      state.canvas.selectedId = wire.id;
+      state.canvas.selectedType = 'wire';
+    }
     
     playWarning();
     updateState({ canvas: state.canvas });
@@ -1507,10 +2055,11 @@ function bindCanvasEvents(wrapper, signal = _winAC?.signal) {
       pinchStartDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
       pinchStartZoom = state.canvas.zoom;
       isPanning = false;
+      pendingToggleTap = null;
       return;
     }
 
-    if (activeDragComponentId || activeDragWaypoint || isPanning) {
+    if (activeDragComponentId || activeDragWaypoint || isPanning || pendingToggleTap) {
       // Sisa gestur sebelumnya (touchend/touchcancel hilang). Bersihkan agar
       // sentuhan baru tidak memindahkan komponen lama.
       resetInteractionState();
@@ -1519,6 +2068,39 @@ function bindCanvasEvents(wrapper, signal = _winAC?.signal) {
     const coords = getCanvasCoords(e);
     const isTouch = !!(e.touches && e.touches.length > 0);
     const target = e.target;
+
+    // Guard pratinjau interaktif (hanya tekan komponen toggleable atau geser/pinch kanvas)
+    if (state.canvas.interactOnly) {
+      if (e.button !== undefined && e.button !== 0 && !isTouch) {
+        return;
+      }
+      const interactCompEl = target.closest('.svg-component-node');
+      if (interactCompEl) {
+        const interactComp = state.canvas.components.find(c => c.id === interactCompEl.id);
+        if (interactComp && isToggleableComponent(interactComp.type)) {
+          e.stopPropagation();
+          const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+          const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+          pendingToggleTap = {
+            compId: interactComp.id,
+            coords,
+            compEl: interactCompEl,
+            clientX,
+            clientY,
+            isTouch,
+            moved: false
+          };
+          isPanning = false;
+          return;
+        }
+      }
+      // Klik pada pin/kabel/komponen non-toggle/area kosong tidak memilih apapun; hanya pan kanvas
+      isPanning = true;
+      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+      const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+      panStart = { x: clientX - state.canvas.pan.x, y: clientY - state.canvas.pan.y };
+      return;
+    }
     
     // CASE A: Clicked on a component pin
     if (target.classList.contains('pin-terminal')) {
@@ -1646,11 +2228,25 @@ function bindCanvasEvents(wrapper, signal = _winAC?.signal) {
         return;
       }
       
-      // Selection highlight
-      updateState(draft => {
-        draft.canvas.selectedId = compId;
-        draft.canvas.selectedType = 'component';
-      });
+      // Selection highlight without full updateState / re-render
+      const prevSelectedId = state.canvas.selectedId;
+      const prevSelectedType = state.canvas.selectedType;
+      state.canvas.selectedId = compId;
+      state.canvas.selectedType = 'component';
+
+      if (prevSelectedId !== compId || prevSelectedType !== 'component') {
+        if (_canvasWrapper) {
+          if (prevSelectedType === 'component') {
+            const prevEl = _canvasWrapper.querySelector(`.svg-component-node#${prevSelectedId}`);
+            if (prevEl) prevEl.classList.remove('selected');
+          } else if (prevSelectedType === 'wire') {
+            const prevWire = _canvasWrapper.querySelector(`.wire-group[data-id="${prevSelectedId}"]`);
+            if (prevWire) prevWire.classList.remove('selected');
+          }
+        }
+        compEl.classList.add('selected');
+      }
+      mountContextMenu(_canvasWrapper);
       
       activeDragComponentId = compId;
       const comp = state.canvas.components.find(c => c.id === compId);
@@ -1658,6 +2254,32 @@ function bindCanvasEvents(wrapper, signal = _winAC?.signal) {
         x: coords.x - comp.x,
         y: coords.y - comp.y
       };
+      dragStartPos = comp ? { x: comp.x, y: comp.y } : null;
+
+      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+      const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+      dragPointerStart = { clientX, clientY };
+      dragThresholdPassed = false;
+      dragIsTouch = isTouch;
+
+      // Hitung otherTargetsX/Y SEKALI saat drag dimulai
+      const otherTargetsX = [];
+      const otherTargetsY = [];
+      state.canvas.components.forEach(o => {
+        if (o.id === compId) return;
+        const oInfo = COMPONENT_TYPES[o.type];
+        if (!oInfo) return;
+        otherTargetsX.push(o.x + oInfo.width / 2);
+        otherTargetsY.push(o.y + oInfo.height / 2);
+        if (oInfo.pins) {
+          oInfo.pins.forEach(pin => {
+            const pt = getRotatedPinCoords(o, pin, oInfo, o.rotation || 0);
+            otherTargetsX.push(pt.x);
+            otherTargetsY.push(pt.y);
+          });
+        }
+      });
+      dragOtherTargets = { x: otherTargetsX, y: otherTargetsY };
       return;
     }
 
@@ -1690,10 +2312,25 @@ function bindCanvasEvents(wrapper, signal = _winAC?.signal) {
       if (clickedWire && clickedWire.mode === 'ortho') {
         checkShowSegToast(clickedWire);
       }
-      updateState(draft => {
-        draft.canvas.selectedId = wireId;
-        draft.canvas.selectedType = 'wire';
-      });
+      
+      const prevSelectedId = state.canvas.selectedId;
+      const prevSelectedType = state.canvas.selectedType;
+      state.canvas.selectedId = wireId;
+      state.canvas.selectedType = 'wire';
+
+      if (prevSelectedId !== wireId || prevSelectedType !== 'wire') {
+        if (_canvasWrapper) {
+          if (prevSelectedType === 'component') {
+            const prevEl = _canvasWrapper.querySelector(`.svg-component-node#${prevSelectedId}`);
+            if (prevEl) prevEl.classList.remove('selected');
+          } else if (prevSelectedType === 'wire') {
+            const prevWire = _canvasWrapper.querySelector(`.wire-group[data-id="${prevSelectedId}"]`);
+            if (prevWire) prevWire.classList.remove('selected');
+          }
+        }
+        wireGroup.classList.add('selected');
+      }
+      mountContextMenu(_canvasWrapper);
       return;
     }
 
@@ -1745,11 +2382,22 @@ function bindCanvasEvents(wrapper, signal = _winAC?.signal) {
         return;
       }
       
-      // Clear contextual selection
-      updateState(draft => {
-        draft.canvas.selectedId = null;
-        draft.canvas.selectedType = null;
-      });
+      // Clear contextual selection without full re-render
+      if (state.canvas.selectedId) {
+        if (_canvasWrapper) {
+          if (state.canvas.selectedType === 'component') {
+            const prevEl = _canvasWrapper.querySelector(`.svg-component-node#${state.canvas.selectedId}`);
+            if (prevEl) prevEl.classList.remove('selected');
+          } else if (state.canvas.selectedType === 'wire') {
+            const prevWire = _canvasWrapper.querySelector(`.wire-group[data-id="${state.canvas.selectedId}"]`);
+            if (prevWire) prevWire.classList.remove('selected');
+          }
+          const menu = _canvasWrapper.querySelector('.context-menu');
+          if (menu) menu.remove();
+        }
+        state.canvas.selectedId = null;
+        state.canvas.selectedType = null;
+      }
 
       isPanning = true;
       const clientX = e.touches ? e.touches[0].clientX : e.clientX;
@@ -1775,8 +2423,24 @@ function bindCanvasEvents(wrapper, signal = _winAC?.signal) {
 
     // Mouse tanpa tombol ditekan = gestur sudah berakhir
     if (e.type === 'mousemove' && e.buttons === 0 &&
-        (activeDragComponentId || activeDragWaypoint || isPanning)) {
+        (activeDragComponentId || activeDragWaypoint || isPanning || pendingToggleTap)) {
       handleEnd(e);
+      return;
+    }
+
+    // Tap vs pan pada komponen toggleable di mode interactOnly
+    if (pendingToggleTap) {
+      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+      const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+      const dist = Math.hypot(clientX - pendingToggleTap.clientX, clientY - pendingToggleTap.clientY);
+      const threshold = pendingToggleTap.isTouch ? 10 : 5;
+      if (dist > threshold) {
+        isPanning = true;
+        panStart = { x: pendingToggleTap.clientX - state.canvas.pan.x, y: pendingToggleTap.clientY - state.canvas.pan.y };
+        pendingToggleTap = null;
+        state.canvas.pan = { x: clientX - panStart.x, y: clientY - panStart.y };
+        applyViewportTransform();
+      }
       return;
     }
 
@@ -1937,109 +2601,24 @@ function bindCanvasEvents(wrapper, signal = _winAC?.signal) {
 
     // CASE B: Dragging placed component — direct DOM, no full re-render
     if (activeDragComponentId) {
-      const comp = state.canvas.components.find(c => c.id === activeDragComponentId);
-      if (comp) {
-        const typeInfo = COMPONENT_TYPES[comp.type] || { width: 80, height: 80 };
-        const snapGrid = state.canvas.snapToGrid !== false;
-        let rawX = coords.x - dragOffset.x;
-        let rawY = coords.y - dragOffset.y;
-        if (snapGrid) {
-          rawX = Math.round(rawX / 10) * 10;
-          rawY = Math.round(rawY / 10) * 10;
+      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+      const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+      if (!dragThresholdPassed && dragPointerStart) {
+        const distScreen = Math.hypot(clientX - dragPointerStart.clientX, clientY - dragPointerStart.clientY);
+        const threshold = dragIsTouch ? 6 : 3;
+        if (distScreen < threshold) {
+          return;
         }
-        comp.x = rawX;
-        comp.y = rawY;
+        dragThresholdPassed = true;
+      }
 
-        // Alignment guides
-        const zoom = state.canvas.zoom || 1;
-        const snapThreshold = 4 / zoom;
-        const guideLinesGroup = _canvasWrapper && _canvasWrapper.querySelector('#guide-lines');
-
-        let matchedGuideX = null;
-        let matchedGuideY = null;
-
-        // Collect target X and Y from other components: center and pins
-        const otherTargetsX = [];
-        const otherTargetsY = [];
-        state.canvas.components.forEach(o => {
-          if (o.id === comp.id) return;
-          const oInfo = COMPONENT_TYPES[o.type];
-          if (!oInfo) return;
-          otherTargetsX.push(o.x + oInfo.width / 2);
-          otherTargetsY.push(o.y + oInfo.height / 2);
-          if (oInfo.pins) {
-            oInfo.pins.forEach(pin => {
-              const pt = getRotatedPinCoords(o, pin, oInfo, o.rotation || 0);
-              otherTargetsX.push(pt.x);
-              otherTargetsY.push(pt.y);
-            });
-          }
-        });
-
-        // Test points of the dragged component: center and pins
-        const myPoints = [];
-        myPoints.push({ x: comp.x + typeInfo.width / 2, y: comp.y + typeInfo.height / 2 });
-        if (typeInfo.pins) {
-          typeInfo.pins.forEach(pin => {
-            const pt = getRotatedPinCoords(comp, pin, typeInfo, comp.rotation || 0);
-            myPoints.push({ x: pt.x, y: pt.y });
-          });
-        }
-
-        // Find best X match
-        let bestDiffX = null;
-        for (const pt of myPoints) {
-          for (const tx of otherTargetsX) {
-            const diff = tx - pt.x;
-            if (Math.abs(diff) <= snapThreshold) {
-              if (bestDiffX === null || Math.abs(diff) < Math.abs(bestDiffX)) {
-                bestDiffX = diff;
-                matchedGuideX = tx;
-              }
-            }
-          }
-        }
-        if (bestDiffX !== null) {
-          comp.x += bestDiffX;
-        }
-
-        // Find best Y match
-        let bestDiffY = null;
-        for (const pt of myPoints) {
-          for (const ty of otherTargetsY) {
-            const diff = ty - pt.y;
-            if (Math.abs(diff) <= snapThreshold) {
-              if (bestDiffY === null || Math.abs(diff) < Math.abs(bestDiffY)) {
-                bestDiffY = diff;
-                matchedGuideY = ty;
-              }
-            }
-          }
-        }
-        if (bestDiffY !== null) {
-          comp.y += bestDiffY;
-        }
-
-        // Render guide lines
-        if (guideLinesGroup) {
-          let linesSvg = '';
-          const strokeW = (1 / zoom).toFixed(2);
-          if (matchedGuideX !== null) {
-            linesSvg += `<line x1="${matchedGuideX}" y1="-3000" x2="${matchedGuideX}" y2="5000" stroke="var(--accent-color)" stroke-width="${strokeW}" opacity="0.7" stroke-dasharray="4 3"/>`;
-          }
-          if (matchedGuideY !== null) {
-            linesSvg += `<line x1="-3000" y1="${matchedGuideY}" x2="5000" y2="${matchedGuideY}" stroke="var(--accent-color)" stroke-width="${strokeW}" opacity="0.7" stroke-dasharray="4 3"/>`;
-          }
-          guideLinesGroup.innerHTML = linesSvg;
-        }
-
-        // Collect IDs of wires whose paths need updating
-        const attachedWireIds = getAttachedWireIds(comp);
-        updateAttachedWires(comp); // update wire.path coordinates in state
+      latestDragCoords = coords;
+      if (!dragRafPending) {
+        dragRafPending = true;
         scheduleRaf(() => {
-          _applyComponentTransform(activeDragComponentId);
-          attachedWireIds.forEach(id => _applyWirePath(id));
-          refreshWireDisplays();
+          dragRafPending = false;
+          if (!activeDragComponentId || !dragThresholdPassed) return;
+          performDragStep(latestDragCoords);
         });
       }
       return;
@@ -2057,13 +2636,176 @@ function bindCanvasEvents(wrapper, signal = _winAC?.signal) {
   // --- Mouse / Touch UP ---
   function handleEnd(e) {
     pinchStartDist = 0;
+    const currentToggleTap = (e && (e.type === 'touchcancel' || e.type === 'blur')) ? null : pendingToggleTap;
+    pendingToggleTap = null;
+
+    if (state.canvas.interactOnly) {
+      isPanning = false;
+      if (currentToggleTap && !currentToggleTap.moved) {
+        toggleComponentState(currentToggleTap.compId, currentToggleTap.coords, currentToggleTap.compEl);
+      }
+      return;
+    }
+
     const wasDraggingComp = !!activeDragComponentId;
+    const draggedCompId   = activeDragComponentId;
+    const originalPos     = dragStartPos;
+    const didPassThreshold = dragThresholdPassed;
+    const wasTouchDrag    = dragIsTouch;
+    const savedOtherTargets = dragOtherTargets;
     const wasDraggingWP   = !!activeDragWaypoint;
     const wasDraggingSeg  = !!activeDragSegment;
     const activeSegData   = activeDragSegment;
     const currentPendingTap = (e && e.type === 'touchcancel') ? null : pendingTap;
 
+    if (draggedCompId && _canvasWrapper) {
+      const compEl = _canvasWrapper.querySelector(`#${draggedCompId}`);
+      if (compEl) {
+        compEl.classList.remove('comp-too-close');
+      }
+    }
+
     resetInteractionState();
+
+    if (wasDraggingComp && draggedCompId) {
+      const comp = state.canvas.components.find(c => c.id === draggedCompId);
+      if (comp) {
+        if (!didPassThreshold) {
+          // Hanya ketukan biasa (tap), jangan geser sama sekali
+          if (originalPos) {
+            comp.x = originalPos.x;
+            comp.y = originalPos.y;
+            _applyComponentTransform(comp.id);
+            updateAttachedWires(comp);
+          }
+          positionContextMenu(_canvasWrapper);
+        } else if (wasTouchDrag) {
+          // Sentuhan: snap ke grid dan garis bantu dengan transisi singkat (~100ms)
+          const typeInfo = COMPONENT_TYPES[comp.type] || { width: 80, height: 80 };
+          const snapGrid = state.canvas.snapToGrid !== false;
+          let targetX = snapGrid ? Math.round(comp.x / 10) * 10 : comp.x;
+          let targetY = snapGrid ? Math.round(comp.y / 10) * 10 : comp.y;
+
+          if (savedOtherTargets) {
+            const zoom = state.canvas.zoom || 1;
+            const snapThreshold = 4 / zoom;
+            const myPoints = [{ x: targetX + typeInfo.width / 2, y: targetY + typeInfo.height / 2 }];
+            if (typeInfo.pins) {
+              typeInfo.pins.forEach(pin => {
+                const pt = getRotatedPinCoords({ ...comp, x: targetX, y: targetY }, pin, typeInfo, comp.rotation || 0);
+                myPoints.push({ x: pt.x, y: pt.y });
+              });
+            }
+
+            let bestDiffX = null;
+            for (const pt of myPoints) {
+              for (const tx of savedOtherTargets.x) {
+                const diff = tx - pt.x;
+                if (Math.abs(diff) <= snapThreshold) {
+                  if (bestDiffX === null || Math.abs(diff) < Math.abs(bestDiffX)) {
+                    bestDiffX = diff;
+                  }
+                }
+              }
+            }
+            if (bestDiffX !== null) targetX += bestDiffX;
+
+            let bestDiffY = null;
+            for (const pt of myPoints) {
+              for (const ty of savedOtherTargets.y) {
+                const diff = ty - pt.y;
+                if (Math.abs(diff) <= snapThreshold) {
+                  if (bestDiffY === null || Math.abs(diff) < Math.abs(bestDiffY)) {
+                    bestDiffY = diff;
+                  }
+                }
+              }
+            }
+            if (bestDiffY !== null) targetY += bestDiffY;
+          }
+
+          // Periksa konflik jarak minimal
+          const testCandidate = { ...comp, x: targetX, y: targetY };
+          if (hasSpacingConflict(testCandidate, state.canvas.components, MIN_COMPONENT_GAP)) {
+            const freePos = findNearestFreePosition(testCandidate, state.canvas.components, MIN_COMPONENT_GAP);
+            if (freePos) {
+              targetX = freePos.x;
+              targetY = freePos.y;
+            } else if (originalPos) {
+              targetX = originalPos.x;
+              targetY = originalPos.y;
+            }
+          }
+
+          const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+          const dist = Math.hypot(targetX - comp.x, targetY - comp.y);
+          const attachedWireIds = getAttachedWireIds(comp);
+
+          if (prefersReduced || dist < 1) {
+            comp.x = targetX;
+            comp.y = targetY;
+            _applyComponentTransform(comp.id);
+            updateAttachedWires(comp);
+            attachedWireIds.forEach(id => _applyWirePath(id));
+            refreshWireDisplays();
+            pushHistory();
+            updateUndoRedoButtonsDOM();
+            positionContextMenu(_canvasWrapper);
+          } else {
+            const startX = comp.x;
+            const startY = comp.y;
+            const startTime = performance.now();
+            const duration = 100;
+            const snapAnim = (now) => {
+              const elapsed = now - startTime;
+              const progress = Math.min(1, elapsed / duration);
+              const ease = 1 - Math.pow(1 - progress, 3);
+              comp.x = startX + (targetX - startX) * ease;
+              comp.y = startY + (targetY - startY) * ease;
+              _applyComponentTransform(comp.id);
+              updateAttachedWires(comp);
+              attachedWireIds.forEach(id => _applyWirePath(id));
+              refreshWireDisplays();
+              if (progress < 1) {
+                _dragSnapAnimRaf = requestAnimationFrame(snapAnim);
+              } else {
+                _dragSnapAnimRaf = null;
+                comp.x = targetX;
+                comp.y = targetY;
+                _applyComponentTransform(comp.id);
+                updateAttachedWires(comp);
+                attachedWireIds.forEach(id => _applyWirePath(id));
+                refreshWireDisplays();
+                pushHistory();
+                updateUndoRedoButtonsDOM();
+                positionContextMenu(_canvasWrapper);
+              }
+            };
+            _dragSnapAnimRaf = requestAnimationFrame(snapAnim);
+          }
+        } else {
+          // Desktop (mouse)
+          if (hasSpacingConflict(comp, state.canvas.components, MIN_COMPONENT_GAP)) {
+            const freePos = findNearestFreePosition(comp, state.canvas.components, MIN_COMPONENT_GAP);
+            if (freePos) {
+              comp.x = freePos.x;
+              comp.y = freePos.y;
+            } else if (originalPos) {
+              comp.x = originalPos.x;
+              comp.y = originalPos.y;
+            }
+            _applyComponentTransform(comp.id);
+            updateAttachedWires(comp);
+            const attachedWireIds = getAttachedWireIds(comp);
+            attachedWireIds.forEach(id => _applyWirePath(id));
+            refreshWireDisplays();
+          }
+          pushHistory();
+          updateUndoRedoButtonsDOM();
+          positionContextMenu(_canvasWrapper);
+        }
+      }
+    }
 
     if (wasDraggingSeg && activeSegData) {
       const { wireId, currentPath } = activeSegData;
@@ -2126,9 +2868,7 @@ function bindCanvasEvents(wrapper, signal = _winAC?.signal) {
       drawingWire.justStarted = false;
     }
 
-    // After any drag ends, do ONE structural re-render to sync DOM fully
-    // (includes wires, components, context menu, alerts, etc.)
-    if (wasDraggingComp || wasDraggingWP) {
+    if (wasDraggingWP) {
       pushHistory();
       updateState({ canvas: state.canvas });
     }
@@ -2147,11 +2887,16 @@ function bindCanvasEvents(wrapper, signal = _winAC?.signal) {
   // Only call preventDefault when an active canvas operation is underway to avoid
   // blocking scroll on the rest of the page and reduce mobile overhead
   svg.addEventListener('touchmove', (e) => {
-    if (activeDragComponentId || activeDragWaypoint || activeDragSegment || drawingWire || isPanning || pendingTap) {
+    if (activeDragComponentId || activeDragWaypoint || activeDragSegment || drawingWire || isPanning || pendingTap || pendingToggleTap) {
       e.preventDefault();
     }
     handleMove(e);
   }, { passive: false });
+  svg.addEventListener('contextmenu', (e) => {
+    if (state.canvas.interactOnly) {
+      e.preventDefault();
+    }
+  });
   window.addEventListener('touchend', handleEnd, { signal });
   window.addEventListener('touchcancel', handleEnd, { signal });
   window.addEventListener('blur', handleEnd, { signal });
@@ -2226,6 +2971,7 @@ function bindCanvasEvents(wrapper, signal = _winAC?.signal) {
 
   // --- Keyboard cancel wire & delete selected listener ---
   const keyHandler = async (e) => {
+    if (state.canvas.interactOnly) return;
     if (e.key === 'Escape' && drawingWire) {
       if (!document.getElementById('lab-svg')) {
         return;
@@ -2293,6 +3039,7 @@ function bindCanvasEvents(wrapper, signal = _winAC?.signal) {
 
   // --- Double Click to Insert Waypoint on Existing Wire ---
   svg.addEventListener('dblclick', (e) => {
+    if (state.canvas.interactOnly) return;
     const target = e.target;
     if (target.classList.contains('svg-wire-hover') || target.classList.contains('svg-wire')) {
       e.stopPropagation();
@@ -2321,7 +3068,7 @@ function bindCanvasEvents(wrapper, signal = _winAC?.signal) {
 
   // --- Drag and Drop on Desktop wrapper ---
   const paletteDrawer = document.getElementById('palette-drawer');
-  if (paletteDrawer) {
+  if (paletteDrawer && !state.canvas.interactOnly) {
     const items = paletteDrawer.querySelectorAll('.palette-item');
     items.forEach(el => {
       // Desktop standard drag
@@ -2342,10 +3089,12 @@ function bindCanvasEvents(wrapper, signal = _winAC?.signal) {
 
   // Accept desktop drops
   wrapper.addEventListener('dragover', (e) => {
+    if (state.canvas.interactOnly) return;
     e.preventDefault();
   });
 
   wrapper.addEventListener('drop', (e) => {
+    if (state.canvas.interactOnly) return;
     e.preventDefault();
     const type = e.dataTransfer.getData('text/plain');
     if (type) {
@@ -2361,97 +3110,7 @@ function bindCanvasEvents(wrapper, signal = _winAC?.signal) {
   });
 
   // Float Context actions listener bindings
-  const rotateBtn = wrapper.querySelector('#btn-context-rotate');
-  if (rotateBtn) {
-    rotateBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const compId = state.canvas.selectedId;
-      const comp = state.canvas.components.find(c => c.id === compId);
-      if (comp) {
-        comp.rotation = ((comp.rotation || 0) + 90) % 360;
-        updateAttachedWires(comp);
-        pushHistory();
-        updateState({ canvas: state.canvas });
-      }
-    });
-  }
-
-  const deleteBtn = wrapper.querySelector('#btn-context-delete');
-  if (deleteBtn) {
-    deleteBtn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      await deleteSelectedObject();
-    });
-  }
-
-  const replaceFuseBtn = wrapper.querySelector('#btn-context-replace-fuse');
-  if (replaceFuseBtn) {
-    replaceFuseBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const selId = state.canvas.selectedId;
-      const comp = state.canvas.components.find(c => c.id === selId);
-      if (comp && comp.type === 'Fuse') {
-        comp.state = comp.state || {};
-        comp.state.blown = false;
-
-        const freshErrors = detectAllErrors(state.canvas);
-        state.canvas.alerts = freshErrors;
-        state.canvas.blockingErrors = freshErrors;
-
-        pushHistory();
-        updateState({ canvas: state.canvas });
-      }
-    });
-  }
-
-  const toggleLabelsBtn = wrapper.querySelector('#btn-context-toggle-labels');
-  if (toggleLabelsBtn) {
-    toggleLabelsBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const selId = state.canvas.selectedId;
-      const comp = state.canvas.components.find(c => c.id === selId);
-      if (comp && comp.type === 'PanelPHB') {
-        comp.state = comp.state || {};
-        comp.state.labelsHidden = !comp.state.labelsHidden;
-        updateState({ canvas: state.canvas });
-      }
-    });
-  }
-
-  const orthoWireBtn = wrapper.querySelector('#btn-context-ortho-wire');
-  if (orthoWireBtn) {
-    orthoWireBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const selId = state.canvas.selectedId;
-      const wire = state.canvas.wires.find(w => w.id === selId);
-      if (wire && wire.from?.type === 'pin' && wire.to?.type === 'pin') {
-        playUIClick();
-        wire.mode = 'ortho';
-        const intermediatePts = wire.path.slice(1, -1);
-        wire.anchors = intermediatePts.map(p => ({ x: gridSnap(p.x), y: gridSnap(p.y) }));
-        recomputeOrthoWirePath(wire);
-        pushHistory();
-        updateState({ canvas: state.canvas });
-      }
-    });
-  }
-
-  const autoWireBtn = wrapper.querySelector('#btn-context-auto-wire');
-  if (autoWireBtn) {
-    autoWireBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const selId = state.canvas.selectedId;
-      const wire = state.canvas.wires.find(w => w.id === selId);
-      if (wire && wire.mode === 'ortho' && wire.manual) {
-        playUIClick();
-        wire.manual = false;
-        wire.anchors = [];
-        recomputeOrthoWirePath(wire);
-        pushHistory();
-        updateState({ canvas: state.canvas });
-      }
-    });
-  }
+  bindContextMenuListeners(wrapper.querySelector('.context-menu'));
 }
 
 // Helper: check if two wire endpoints refer to different locations (prevents zero-length self-loop)
@@ -2534,9 +3193,29 @@ function spawnComponent(type, x, y) {
   const snapGrid = state.canvas.snapToGrid !== false;
   const rawX = x - typeInfo.width / 2;
   const rawY = y - typeInfo.height / 2;
-  const spawnX = snapGrid ? Math.round(rawX / 10) * 10 : Math.round(rawX);
-  const spawnY = snapGrid ? Math.round(rawY / 10) * 10 : Math.round(rawY);
-  
+  let spawnX = snapGrid ? Math.round(rawX / 10) * 10 : Math.round(rawX);
+  let spawnY = snapGrid ? Math.round(rawY / 10) * 10 : Math.round(rawY);
+
+  const candidate = {
+    id: 'candidate_spawn',
+    type: type,
+    x: spawnX,
+    y: spawnY,
+    rotation: 0
+  };
+
+  if (hasSpacingConflict(candidate, state.canvas.components, MIN_COMPONENT_GAP)) {
+    const freePos = findNearestFreePosition(candidate, state.canvas.components, MIN_COMPONENT_GAP);
+    if (freePos) {
+      spawnX = freePos.x;
+      spawnY = freePos.y;
+      showToast('Komponen digeser agar tidak terlalu rapat.');
+    } else {
+      showToast('Ruang di sekitar titik ini penuh, coba tempat lain.');
+      return;
+    }
+  }
+
   const newComp = {
     id: type.toLowerCase() + '_' + Date.now().toString().slice(-4),
     type: type,
@@ -2547,10 +3226,32 @@ function spawnComponent(type, x, y) {
   };
   
   state.canvas.components.push(newComp);
-  state.canvas.alerts = [];
-  state.canvas.blockingErrors = [];
   pushHistory();
-  updateState({ canvas: state.canvas });
+  updateUndoRedoButtonsDOM();
+
+  const freshErrors = detectAllErrors(state.canvas);
+  state.canvas.alerts = freshErrors;
+  state.canvas.blockingErrors = freshErrors;
+  renderAlertsHUD(freshErrors);
+
+  const compGroup = _canvasWrapper?.querySelector('#components-group');
+  if (compGroup) {
+    const compHtml = renderComponent(newComp);
+    const tempSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    tempSvg.innerHTML = compHtml.trim();
+    const newCompEl = tempSvg.firstElementChild;
+    if (newCompEl) {
+      newCompEl.classList.add('comp-pop-in');
+      compGroup.appendChild(newCompEl);
+      setTimeout(() => {
+        newCompEl.classList.remove('comp-pop-in');
+      }, 150);
+    }
+  } else if (_canvasWrapper?.parentElement) {
+    requestAnimationFrame(() => {
+      renderLabCanvas(_canvasWrapper.parentElement);
+    });
+  }
 
 }
 
@@ -2694,6 +3395,11 @@ function toggleComponentState(compId, coords, compEl) {
   if (comp.type === 'Fuse') {
     return;
   }
+
+  // Di mode pratinjau interaktif, hanya komponen saklar/MCB/PHB yang dapat di-toggle
+  if (state.canvas.interactOnly && !isToggleableComponent(comp.type)) {
+    return;
+  }
   
   // Audio effect click
   playSwitchClick();
@@ -2764,6 +3470,8 @@ function toggleComponentState(compId, coords, compEl) {
 export function disposeLabCanvas() {
   _winAC?.abort();
   _winAC = null;
+  drawingWire = null;
+  selectedPaletteType = null;
   resetInteractionState();
 }
 

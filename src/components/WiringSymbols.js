@@ -232,12 +232,14 @@ function drawWiringSymbol(type, s = {}, rot = 0) {
 
     case 'Socket':
       return `
-        ${line(14, 40, 66, 40)}
-        <path d="M18 40 A22 22 0 0 1 62 40" fill="none" stroke="${LN}" stroke-width="1.8"/>
-        ${line(25, 40, 25, 26)}${line(55, 40, 55, 26)}
+        ${isON ? `<circle cx="40" cy="40" r="24" fill="#fde047" opacity="0.18" filter="drop-shadow(0 0 8px #fde047)"/>` : ''}
+        ${line(14, 40, 66, 40, isON ? ACT : LN, 1.8)}
+        <path d="M18 40 A22 22 0 0 1 62 40" fill="${isON ? '#fde047' : 'none'}" fill-opacity="${isON ? 0.2 : 0}" stroke="${isON ? ACT : LN}" stroke-width="1.8"/>
+        ${line(25, 40, 25, 26, isON ? ACT : LN)}${line(55, 40, 55, 26, isON ? ACT : LN)}
         ${line(40, 40, 40, 65, GRN, 1.8)}
         ${text(52, 66, 'PE', 6.5, GRN, 'start', 800)}
         ${text(40, 88, 'STOP KONTAK', 7, TXT)}
+        ${isON ? text(40, 32, '220V', 6, ACT, 'middle', 800) : ''}
       `;
 
     case 'Lamp':

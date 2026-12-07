@@ -1069,6 +1069,10 @@ export function evaluateCircuit(canvasState, options = {}) {
       comp.state.on = hasLPhase && hasNNetral;
 
       if (comp.state.on) {
+        const activePhase = getActivePhaseName(rootL) || 'R';
+        if (lampCountsByPhase[activePhase] !== undefined) {
+          lampCountsByPhase[activePhase]++;
+        }
         markActiveCircuitRoots(rootL);
         markActiveCircuitRoots(rootN);
       }
@@ -1174,19 +1178,60 @@ export function evaluateCircuit(canvasState, options = {}) {
   };
 }
 
+// Cache for memoizing detectAllErrors across gesture moves
+let _errorsCache = { sig: '', result: null };
+
+export function clearDetectAllErrorsCache() {
+  _errorsCache = { sig: '', result: null };
+}
+
+function getCircuitTopologySignature(canvasState) {
+  if (!canvasState) return '';
+  const components = canvasState.components || [];
+  const wires = canvasState.wires || [];
+  if (components.length === 0 || wires.length === 0) return '';
+
+  const compSig = components.map(c => {
+    const s = c.state ? JSON.stringify(c.state) : '';
+    return `${c.id}:${c.type}:${s}`;
+  }).join(';');
+
+  const wireSig = wires.map(w => {
+    const fromStr = w.from ? `${w.from.type || ''}.${w.from.componentId || ''}.${w.from.pinName || ''}` : '';
+    const toStr = w.to ? `${w.to.type || ''}.${w.to.componentId || ''}.${w.to.pinName || ''}` : '';
+    const ptCount = w.path ? w.path.length : 0;
+    return `${w.id}:${fromStr}->${toStr}:${ptCount}`;
+  }).join(';');
+
+  return `${compSig}|${wireSig}`;
+}
+
 /**
  * Evaluates all possible switch combinations to proactively detect ANY fatal error
  * even if switches are currently in the OFF position.
- * Returns unique array of error alerts.
+ * Returns unique array of error alerts. Memoized by circuit topology signature.
  */
 export function detectAllErrors(canvasState) {
   if (!canvasState || !canvasState.components || canvasState.components.length === 0) {
     return [];
   }
-  const { components, wires } = canvasState;
+  const { wires } = canvasState;
   if (!wires || wires.length === 0) {
     return [];
   }
+
+  const sig = getCircuitTopologySignature(canvasState);
+  if (_errorsCache.result && _errorsCache.sig === sig) {
+    return _errorsCache.result.map(e => ({ ...e }));
+  }
+
+  const result = _detectAllErrorsUncached(canvasState);
+  _errorsCache = { sig, result };
+  return result.map(e => ({ ...e }));
+}
+
+function _detectAllErrorsUncached(canvasState) {
+  const { components, wires } = canvasState;
 
   // 1. Backup original states of all components
   const backup = components.map(c => ({
@@ -1342,11 +1387,11 @@ export function diagnoseCircuit(canvasState) {
   });
 
   // 3. Bangun kombinasi saklar
-  const totalCombinations = Math.pow(2, switchItems.length);
   const combinationsToTest = [];
   if (switchItems.length === 0) {
     combinationsToTest.push([]);
-  } else if (switchItems.length <= 6) {
+  } else if (switchItems.length <= 10) {
+    const totalCombinations = 1 << switchItems.length;
     for (let mask = 0; mask < totalCombinations; mask++) {
       const combo = [];
       for (let i = 0; i < switchItems.length; i++) {
@@ -1355,15 +1400,24 @@ export function diagnoseCircuit(canvasState) {
       combinationsToTest.push(combo);
     }
   } else {
+    // Semua OFF
     combinationsToTest.push(new Array(switchItems.length).fill(false));
+    // Semua ON
     combinationsToTest.push(new Array(switchItems.length).fill(true));
+    // Satu-satu ON
     for (let i = 0; i < switchItems.length; i++) {
       const combo = new Array(switchItems.length).fill(false);
       combo[i] = true;
       combinationsToTest.push(combo);
     }
+    // Pseudo-acak deterministik ber-seed tetap
+    let seed = 123456789;
+    function lcg() {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    }
     while (combinationsToTest.length < 64) {
-      combinationsToTest.push(switchItems.map(() => Math.random() > 0.5));
+      combinationsToTest.push(switchItems.map(() => lcg() > 0.5));
     }
   }
 
@@ -1372,91 +1426,123 @@ export function diagnoseCircuit(canvasState) {
   const loadEverOn = new Map();
   const loadPhaseSeen = new Map();
   const loadNetralSeen = new Map();
+  const loadLPEGroundSeen = new Map();
+  const loadNPEGroundSeen = new Map();
+  const socketPEPhaseSeen = new Map();
+  const socketPENeutralSeen = new Map();
+  const socketPEGroundSeen = new Map();
   const switchesOnNeutral = new Set();
+  let lastPinToRoot = null;
 
   components.forEach(c => {
     if (c.type === 'Lamp' || c.type === 'LampTL' || c.type === 'Socket') {
       loadEverOn.set(c.id, false);
       loadPhaseSeen.set(c.id, false);
       loadNetralSeen.set(c.id, false);
+      loadLPEGroundSeen.set(c.id, false);
+      loadNPEGroundSeen.set(c.id, false);
+    }
+    if (c.type === 'Socket') {
+      socketPEPhaseSeen.set(c.id, false);
+      socketPENeutralSeen.set(c.id, false);
+      socketPEGroundSeen.set(c.id, false);
     }
   });
 
-  // 4. Uji semua kombinasi saklar
-  for (const combo of combinationsToTest) {
-    components.forEach(c => {
-      c.state = c.state || {};
-      if (c.type === 'MCB_1P' || c.type === 'MCB_3P') {
-        c.state.on = true;
-        c.state.tripped = false;
-      }
-      if (c.type === 'Fuse') {
-        c.state.blown = false;
-      }
-    });
-
-    switchItems.forEach((item, idx) => {
-      item.comp.state = item.comp.state || {};
-      item.comp.state[item.key] = combo[idx];
-    });
-
-    const evalRes = evaluateCircuit(canvasState, { predictOnly: true });
-
-    evalRes.alerts.filter(a => a.type === 'error').forEach(err => {
-      if (!errorMap.has(err.id)) errorMap.set(err.id, err);
-    });
-
-    evalRes.alerts.filter(a => a.type === 'warning').forEach(warn => {
-      if (!warningMap.has(warn.id)) warningMap.set(warn.id, warn);
-    });
-
-    evalRes.components.forEach(c => {
-      if (loadEverOn.has(c.id)) {
-        if (c.state && c.state.on === true) {
-          loadEverOn.set(c.id, true);
-        }
-        if (evalRes.pinToRoot && evalRes.potentials) {
-          const rootL = evalRes.pinToRoot[`${c.id}_L`];
-          const rootN = evalRes.pinToRoot[`${c.id}_N`];
-          const potL = rootL !== undefined ? evalRes.potentials[rootL] : null;
-          const potN = rootN !== undefined ? evalRes.potentials[rootN] : null;
-          if ((potL && (potL.R || potL.S || potL.T)) || (potN && (potN.R || potN.S || potN.T))) {
-            loadPhaseSeen.set(c.id, true);
-          }
-          if ((potL && potL.N) || (potN && potN.N)) {
-            loadNetralSeen.set(c.id, true);
-          }
-        }
-      }
-    });
-
-    if (evalRes.pinToRoot && evalRes.potentials) {
+  // 4. Uji semua kombinasi saklar (dengan proteksi try/finally)
+  try {
+    for (const combo of combinationsToTest) {
       components.forEach(c => {
-        if (['SwitchSingle', 'SwitchDouble', 'SwitchWay3', 'SwitchCross'].includes(c.type)) {
-          const pins = c.type === 'SwitchDouble'
-            ? ['in', 'out1', 'out2']
-            : (c.type === 'SwitchWay3'
-              ? ['com', 'L1', 'L2']
-              : (c.type === 'SwitchCross'
-                ? ['in1', 'in2', 'out1', 'out2']
-                : ['in', 'out']));
+        c.state = c.state || {};
+        if (c.type === 'MCB_1P' || c.type === 'MCB_3P') {
+          c.state.on = true;
+          c.state.tripped = false;
+        }
+        if (c.type === 'Fuse') {
+          c.state.blown = false;
+        }
+      });
 
-          if (pins.some(p => {
-            const r = evalRes.pinToRoot[`${c.id}_${p}`];
-            return r !== undefined && evalRes.potentials[r] && evalRes.potentials[r].N;
-          })) {
-            switchesOnNeutral.add(c.id);
+      switchItems.forEach((item, idx) => {
+        item.comp.state = item.comp.state || {};
+        item.comp.state[item.key] = combo[idx];
+      });
+
+      const evalRes = evaluateCircuit(canvasState, { predictOnly: true });
+      lastPinToRoot = evalRes.pinToRoot;
+
+      evalRes.alerts.filter(a => a.type === 'error').forEach(err => {
+        if (!errorMap.has(err.id)) errorMap.set(err.id, err);
+      });
+
+      evalRes.alerts.filter(a => a.type === 'warning').forEach(warn => {
+        if (!warningMap.has(warn.id)) warningMap.set(warn.id, warn);
+      });
+
+      evalRes.components.forEach(c => {
+        if (loadEverOn.has(c.id)) {
+          if (c.state && c.state.on === true) {
+            loadEverOn.set(c.id, true);
+          }
+          if (evalRes.pinToRoot && evalRes.potentials) {
+            const rootL = evalRes.pinToRoot[`${c.id}_L`];
+            const rootN = evalRes.pinToRoot[`${c.id}_N`];
+            const potL = rootL !== undefined ? evalRes.potentials[rootL] : null;
+            const potN = rootN !== undefined ? evalRes.potentials[rootN] : null;
+            if ((potL && (potL.R || potL.S || potL.T)) || (potN && (potN.R || potN.S || potN.T))) {
+              loadPhaseSeen.set(c.id, true);
+            }
+            if ((potL && potL.N) || (potN && potN.N)) {
+              loadNetralSeen.set(c.id, true);
+            }
+            if (potL && potL.PE) {
+              loadLPEGroundSeen.set(c.id, true);
+            }
+            if (potN && potN.PE) {
+              loadNPEGroundSeen.set(c.id, true);
+            }
+          }
+        }
+
+        if (c.type === 'Socket' && evalRes.pinToRoot && evalRes.potentials) {
+          const rootPE = evalRes.pinToRoot[`${c.id}_PE`];
+          const potPE = rootPE !== undefined ? evalRes.potentials[rootPE] : null;
+          if (potPE) {
+            if (potPE.R || potPE.S || potPE.T) socketPEPhaseSeen.set(c.id, true);
+            if (potPE.N) socketPENeutralSeen.set(c.id, true);
+            if (potPE.PE) socketPEGroundSeen.set(c.id, true);
           }
         }
       });
-    }
-  }
 
-  // 5. Kembalikan state asli komponen
-  backup.forEach(b => {
-    const c = components.find(comp => comp.id === b.id);
-    if (c) c.state = b.state;
-  });
+      if (evalRes.pinToRoot && evalRes.potentials) {
+        components.forEach(c => {
+          if (['SwitchSingle', 'SwitchDouble', 'SwitchWay3', 'SwitchCross'].includes(c.type)) {
+            const pins = c.type === 'SwitchDouble'
+              ? ['in', 'out1', 'out2']
+              : (c.type === 'SwitchWay3'
+                ? ['com', 'L1', 'L2']
+                : (c.type === 'SwitchCross'
+                  ? ['in1', 'in2', 'out1', 'out2']
+                  : ['in', 'out']));
+
+            if (pins.some(p => {
+              const r = evalRes.pinToRoot[`${c.id}_${p}`];
+              return r !== undefined && evalRes.potentials[r] && evalRes.potentials[r].N;
+            })) {
+              switchesOnNeutral.add(c.id);
+            }
+          }
+        });
+      }
+    }
+  } finally {
+    // 5. Kembalikan state asli komponen
+    backup.forEach(b => {
+      const c = components.find(comp => comp.id === b.id);
+      if (c) c.state = b.state;
+    });
+  }
 
   // 6. Pengecekan sambungan terminal sumber
   components.forEach(src => {
@@ -1513,7 +1599,132 @@ export function diagnoseCircuit(canvasState) {
     });
   });
 
-  // 8. Pengecekan beban yang tidak pernah menyala (hanya jika tidak ada korsleting)
+  // 8. Pengecekan pengaman/saklar dilompati kabel (Bypass)
+  if (lastPinToRoot) {
+    components.forEach(comp => {
+      const compLabel = getComponentLabel(comp, components);
+      let isBypassed = false;
+
+      if (['MCB_1P', 'Fuse', 'SwitchSingle'].includes(comp.type)) {
+        const rIn = lastPinToRoot[`${comp.id}_in`];
+        const rOut = lastPinToRoot[`${comp.id}_out`];
+        if (rIn !== undefined && rOut !== undefined && rIn === rOut) {
+          isBypassed = true;
+        }
+      } else if (comp.type === 'SwitchDouble') {
+        const rIn = lastPinToRoot[`${comp.id}_in`];
+        const rOut1 = lastPinToRoot[`${comp.id}_out1`];
+        const rOut2 = lastPinToRoot[`${comp.id}_out2`];
+        if (rIn !== undefined && ((rOut1 !== undefined && rIn === rOut1) || (rOut2 !== undefined && rIn === rOut2))) {
+          isBypassed = true;
+        }
+      } else if (comp.type === 'MCB_3P') {
+        const rInR = lastPinToRoot[`${comp.id}_in_R`];
+        const rOutR = lastPinToRoot[`${comp.id}_out_R`];
+        const rInS = lastPinToRoot[`${comp.id}_in_S`];
+        const rOutS = lastPinToRoot[`${comp.id}_out_S`];
+        const rInT = lastPinToRoot[`${comp.id}_in_T`];
+        const rOutT = lastPinToRoot[`${comp.id}_out_T`];
+        if ((rInR !== undefined && rOutR !== undefined && rInR === rOutR) ||
+            (rInS !== undefined && rOutS !== undefined && rInS === rOutS) ||
+            (rInT !== undefined && rOutT !== undefined && rInT === rOutT)) {
+          isBypassed = true;
+        }
+      } else if (comp.type === 'SwitchWay3') {
+        const rCom = lastPinToRoot[`${comp.id}_com`];
+        const rL1 = lastPinToRoot[`${comp.id}_L1`];
+        const rL2 = lastPinToRoot[`${comp.id}_L2`];
+        if (rCom !== undefined && ((rL1 !== undefined && rCom === rL1) || (rL2 !== undefined && rCom === rL2))) {
+          isBypassed = true;
+        }
+      } else if (comp.type === 'PanelPHB') {
+        const rInR = lastPinToRoot[`${comp.id}_in_R`];
+        const rOut1 = lastPinToRoot[`${comp.id}_out1_L`];
+        const rInS = lastPinToRoot[`${comp.id}_in_S`];
+        const rOut2 = lastPinToRoot[`${comp.id}_out2_L`];
+        const rInT = lastPinToRoot[`${comp.id}_in_T`];
+        const rOut3 = lastPinToRoot[`${comp.id}_out3_L`];
+        if ((rInR !== undefined && rOut1 !== undefined && rInR === rOut1) ||
+            (rInS !== undefined && rOut2 !== undefined && rInS === rOut2) ||
+            (rInT !== undefined && rOut3 !== undefined && rInT === rOut3)) {
+          isBypassed = true;
+        }
+      }
+
+      if (isBypassed) {
+        warningMap.set(`bypassed_${comp.id}`, {
+          id: `bypassed_${comp.id}`,
+          type: 'warning',
+          title: 'Pengaman/Saklar Dilompati Kabel (Bypass)',
+          location: compLabel,
+          where: compLabel,
+          problem: `Terminal input dan output ${compLabel} terhubung langsung oleh kabel (bypass).`,
+          danger: `Komponen tidak dapat memutus atau mengamankan rangkaian karena arus listrik tetap mengalir melalui kabel pintas (bypass).`,
+          fix: `Lepaskan kabel pintas yang menghubungkan langsung terminal input dan output ${compLabel}.`,
+          text: `Di mana: ${compLabel}\nMasalah: Terminal input dan output terhubung langsung (bypass)\nBahaya: Komponen tidak berfungsi memutus arus karena dilompati kabel pintas.\nPerbaikan: Lepaskan kabel pintas antara terminal input dan output ${compLabel}.`,
+          relatedIds: [comp.id]
+        });
+      }
+    });
+  }
+
+  // 9. Pengecekan tanpa pengaman (MCB/Sekering/PanelPHB)
+  const hasSource = components.some(c => c.type === 'Source_1P' || c.type === 'Source_3P');
+  const hasProtection = components.some(c => ['MCB_1P', 'MCB_3P', 'Fuse', 'PanelPHB'].includes(c.type));
+  const anyLoadEverOn = Array.from(loadEverOn.values()).some(Boolean);
+
+  if (hasSource && anyLoadEverOn && !hasProtection) {
+    warningMap.set('no_protection', {
+      id: 'no_protection',
+      type: 'warning',
+      title: 'Rangkaian Tanpa Pengaman (MCB/Sekering)',
+      location: 'Jalur Utama Sumber Listrik',
+      where: 'Jalur Utama Sumber Listrik',
+      problem: 'Rangkaian memiliki sumber dan beban aktif, tetapi tidak memiliki pengaman arus lebih (MCB atau sekering).',
+      danger: 'Jika terjadi beban lebih atau hubung singkat (korsleting), tidak ada alat yang memutus arus sehingga kabel instalasi dapat terbakar.',
+      fix: 'Pasang MCB atau sekering pada jalur Fasa setelah sumber.',
+      text: 'Di mana: Jalur Utama Sumber Listrik\nMasalah: Rangkaian tidak memiliki pengaman arus lebih (MCB atau sekering)\nBahaya: Risiko kebakaran kabel instalasi saat terjadi beban lebih atau korsleting.\nPerbaikan: Pasang MCB atau sekering pada jalur Fasa setelah sumber.',
+      relatedIds: []
+    });
+  }
+
+  // 10. Pengecekan sambungan Arde (PE) Stop Kontak
+  components.forEach(comp => {
+    if (comp.type === 'Socket') {
+      const compLabel = getComponentLabel(comp, components);
+      if (socketPEPhaseSeen.get(comp.id)) {
+        warningMap.delete(`grounding_${comp.id}`);
+        errorMap.set(`pe_to_phase_${comp.id}`, {
+          id: `pe_to_phase_${comp.id}`,
+          type: 'error',
+          title: 'Terminal Arde (PE) Bertegangan Fasa',
+          location: `${compLabel} (terminal PE)`,
+          where: `${compLabel} (terminal PE)`,
+          problem: `Terminal arde (PE) ${compLabel} tersambung ke kabel Fasa bertegangan.`,
+          danger: `Casing logam seluruh peralatan listrik yang ditancapkan ke ${compLabel} akan bertegangan listrik 220V/380V dan menimbulkan bahaya sengatan fatal bagi siapa pun yang menyentuhnya!`,
+          fix: `Segera lepaskan kabel Fasa dari terminal PE. Hubungkan terminal PE hanya ke kabel pentanahan (Ground/PE kuning-hijau) dari sumber.`,
+          text: `Di mana: ${compLabel} (terminal PE)\nMasalah: Terminal arde (PE) tersambung ke kabel Fasa!\nBahaya: Casing logam peralatan bertegangan dan menyengat fatal saat disentuh!\nPerbaikan: Hubungkan terminal PE hanya ke kabel pentanahan (Ground/PE) dari sumber.`,
+          relatedIds: [comp.id]
+        });
+      } else if (socketPENeutralSeen.get(comp.id)) {
+        warningMap.delete(`grounding_${comp.id}`);
+        warningMap.set(`pe_to_neutral_${comp.id}`, {
+          id: `pe_to_neutral_${comp.id}`,
+          type: 'warning',
+          title: 'Terminal Arde (PE) Terhubung ke Netral',
+          location: `${compLabel} (terminal PE)`,
+          where: `${compLabel} (terminal PE)`,
+          problem: `Terminal arde (PE) ${compLabel} terhubung ke kabel Netral, bukan kabel pentanahan (Ground/PE murni).`,
+          danger: `Menyambungkan terminal PE ke kawat Netral melanggar standar PUIL dan membahayakan keselamatan jika kawat Netral terputus (floating neutral).`,
+          fix: `Hubungkan terminal PE ke jalur Grounding (kuning-hijau) tersendiri dari sumber, bukan ke kabel Netral.`,
+          text: `Di mana: ${compLabel} (terminal PE)\nMasalah: Terminal PE terhubung ke Netral\nBahaya: Melanggar PUIL; risiko tegangan bocor ke casing bila kawat netral putus.\nPerbaikan: Hubungkan terminal PE ke kabel pentanahan (PE) dari sumber.`,
+          relatedIds: [comp.id]
+        });
+      }
+    }
+  });
+
+  // 11. Pengecekan beban yang tidak pernah menyala (hanya jika tidak ada korsleting)
   const hasShortCircuit = errorMap.has('short_circuit');
   if (!hasShortCircuit) {
     components.forEach(comp => {
@@ -1523,13 +1734,59 @@ export function diagnoseCircuit(canvasState) {
           const hasWireL = wires.some(w => (w.from && w.from.componentId === comp.id && w.from.pinName === 'L') || (w.to && w.to.componentId === comp.id && w.to.pinName === 'L'));
           const hasWireN = wires.some(w => (w.from && w.from.componentId === comp.id && w.from.pinName === 'N') || (w.to && w.to.componentId === comp.id && w.to.pinName === 'N'));
 
+          // Deteksi koneksi seri dengan beban lain
+          let seriesOtherLabel = null;
+          if (lastPinToRoot) {
+            const rootL = lastPinToRoot[`${comp.id}_L`];
+            const rootN = lastPinToRoot[`${comp.id}_N`];
+            for (const other of components) {
+              if (other.id !== comp.id && ['Lamp', 'LampTL', 'Socket'].includes(other.type)) {
+                const otherL = lastPinToRoot[`${other.id}_L`];
+                const otherN = lastPinToRoot[`${other.id}_N`];
+                if (rootN !== undefined && otherL !== undefined && rootN === otherL) {
+                  seriesOtherLabel = getComponentLabel(other, components);
+                  break;
+                }
+                if (rootL !== undefined && otherN !== undefined && rootL === otherN) {
+                  seriesOtherLabel = getComponentLabel(other, components);
+                  break;
+                }
+                if (rootN !== undefined && otherN !== undefined && rootN === otherN && !loadNetralSeen.get(comp.id)) {
+                  seriesOtherLabel = getComponentLabel(other, components);
+                  break;
+                }
+                if (rootL !== undefined && otherL !== undefined && rootL === otherL && !loadPhaseSeen.get(comp.id)) {
+                  seriesOtherLabel = getComponentLabel(other, components);
+                  break;
+                }
+              }
+            }
+          }
+
+          const hasGroundL = loadLPEGroundSeen.get(comp.id) === true;
+          const hasGroundN = loadNPEGroundSeen.get(comp.id) === true;
+
           let diagMsg = '';
+          let fixMsg = 'Periksa sambungan kabel Fasa dan Netral menuju beban.';
+
           if (!hasWireL && !hasWireN) {
             diagMsg = 'Terminal L dan N belum terhubung ke kabel mana pun.';
           } else if (!hasWireL) {
             diagMsg = 'Terminal L belum terhubung ke kabel mana pun.';
           } else if (!hasWireN) {
             diagMsg = 'Terminal N belum terhubung ke kabel mana pun.';
+          } else if (hasGroundN && hasGroundL) {
+            diagMsg = 'Terminal L dan N tersambung ke PE (arde), bukan ke Fasa dan Netral.';
+            fixMsg = 'Hubungkan terminal L ke kabel Fasa dan terminal N ke kabel Netral sumber.';
+          } else if (hasGroundN) {
+            diagMsg = 'Terminal N tersambung ke PE (arde), bukan ke Netral.';
+            fixMsg = 'Pindahkan kabel terminal N dari kabel PE ke kabel Netral (biru) dari sumber.';
+          } else if (hasGroundL) {
+            diagMsg = 'Terminal L tersambung ke PE (arde), bukan ke Fasa.';
+            fixMsg = 'Pindahkan kabel terminal L dari kabel PE ke kabel Fasa dari saklar/MCB.';
+          } else if (seriesOtherLabel) {
+            diagMsg = `Beban terpasang secara seri dengan ${seriesOtherLabel}. Simulator hanya mendukung beban yang terhubung paralel langsung ke Fasa dan Netral.`;
+            fixMsg = 'Ubah rangkaian menjadi paralel: hubungkan terminal L ke Fasa dan terminal N ke Netral untuk masing-masing beban.';
           } else {
             const phaseSeen = loadPhaseSeen.get(comp.id) === true;
             const netralSeen = loadNetralSeen.get(comp.id) === true;
@@ -1553,8 +1810,8 @@ export function diagnoseCircuit(canvasState) {
             location: compLabel,
             where: compLabel,
             problem: diagMsg,
-            fix: 'Periksa sambungan kabel Fasa dan Netral menuju beban.',
-            text: `Di mana: ${compLabel}\nMasalah: ${diagMsg}\nPerbaikan: Periksa sambungan kabel fasa dan netral beban.`
+            fix: fixMsg,
+            text: `Di mana: ${compLabel}\nMasalah: ${diagMsg}\nPerbaikan: ${fixMsg}`
           });
         }
       }

@@ -58,7 +58,7 @@ export function renderSplashScreen() {
         <div class="splash-logo"><svg viewBox="0 0 24 24" fill="#f59e0b" aria-hidden="true" focusable="false"><path d="M13.5 2 4 13.5h6.2L9.5 22 20 9.6h-6.5L13.5 2z"/></svg></div>
         <h1 class="splash-title">Virtual <span>Laboratory</span></h1>
         <div class="splash-sub">Instalasi Penerangan Listrik (IPL)</div>
-        <p class="splash-tag">Media Pendamping Pembelajaran Praktik Kelistrikan Interaktif Kelas XI TITL</p>
+        <p class="splash-tag">Media Pembelajaran Praktik Kelistrikan Interaktif Kelas XI TITL</p>
         <button id="btn-enter-app" class="btn-splash-enter" type="button">
           <span>Mulai Belajar</span> <i class="bi bi-arrow-right"></i>
         </button>

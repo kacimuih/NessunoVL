@@ -1,6 +1,3 @@
-// Data Jobsheet Latihan Terstruktur Virtual Lab IPL
-// SMK Kelas XI TITL
-
 export const jobsheetData = [
   {
     "id": "js1",
@@ -1375,81 +1372,148 @@ export const jobsheetData = [
   },
   {
     "id": "js8",
-    "title": "Jobsheet 8: Instalasi Penerangan 3-Fasa (Gedung Bertingkat)",
-    "competency": "Siswa mampu merakit panel hubung bagi (PHB) 3-fasa untuk membagi beban penerangan 1-fasa ke fasa R, S, T secara seimbang (balancing beban), dilengkapi MCB 3-fasa utama dan 3 MCB 1-fasa grup sirkuit.",
+    "title": "Jobsheet 8: Instalasi PHB 3-Fasa Bertingkat (Gedung Bertingkat)",
+    "competency": "Siswa mampu merakit panel hubung bagi (PHB) 3-fasa bertingkat untuk gedung bertingkat: mendistribusikan daya dari MCB 3-fasa utama ke 3 MCB 1-fasa pengaman grup (Lantai 1/R, Lantai 2/S, Lantai 3/T), kemudian masing-masing grup dibagi menjadi 2 sirkuit cabang (MCB Penerangan dan MCB Stop Kontak) lengkap dengan grounding/arde pengaman (PE) sesuai standar PUIL.",
     "toolsAndMaterials": [
       "Sumber Listrik 3-Fasa (R, S, T, N, PE)",
-      "MCB 3-Fasa (Pengaman Utama Panel)",
-      "3 MCB 1-Fasa (Pengaman Grup sirkuit Fasa R, S, T)",
-      "3 Lampu (sebagai beban representasi Grup 1, 2, 3)",
+      "MCB 3-Fasa atau PHB 3-Fasa (sudah berisi pemutus utama dan pemutus grup R/S/T)",
+      "MCB 1-Fasa: 9 buah jika memakai MCB 3-Fasa (3 MCB Pengaman Grup R/S/T & 6 MCB Cabang) ATAU 6 buah jika memakai PHB 3-Fasa (6 MCB Cabang Penerangan dan Stop Kontak)",
+      "3 Lampu (Beban Penerangan Grup R, S, T)",
+      "3 Stop Kontak (Beban Stop Kontak Grup R, S, T dengan Terminal Arde PE)",
       "Kabel Penghantar (Fasa R: Merah, Fasa S: Kuning, Fasa T: Hitam, Netral: Biru, Ground: Kuning-Hijau)"
     ],
     "instructions": [
-      "Tempatkan Sumber 3-Fasa, MCB 3-Fasa, dan 3 MCB 1-Fasa.",
-      "Hubungkan fasa R, S, T Sumber masing-masing ke masukan atas MCB 3-Fasa (in_R, in_S, in_T).",
-      "Hubungkan keluaran bawah MCB 3-Fasa: out_R ke masukan MCB 1-Fasa ke-1, out_S ke masukan MCB 1-Fasa ke-2, dan out_T ke masukan MCB 1-Fasa ke-3.",
-      "Hubungkan keluaran masing-masing MCB 1-Fasa ke fasa Lampu 1, Lampu 2, dan Lampu 3. (Grup R -> Lampu 1, Grup S -> Lampu 2, Grup T -> Lampu 3).",
-      "Hubungkan semua terminal Netral Lampu ke Netral Sumber.",
-      "Jalankan simulasi: pastikan ketiga grup bekerja. Periksa indikator beban seimbang (setiap fasa memikul beban masing-masing 1 lampu)."
+      "Tempatkan Sumber 3-Fasa, Pengaman Utama (pilih salah satu: MCB 3-Fasa + 3 MCB Grup 1-Fasa, ATAU PHB 3-Fasa yang sudah berisi pemutus utama & grup R/S/T), MCB 1-Fasa Cabang (6 buah untuk cabang penerangan & stop kontak), 3 Lampu, dan 3 Stop Kontak pada kanvas kerja.",
+      "Hubungkan fasa R, S, T dari Sumber masing-masing ke masukan pengaman utama: in_R, in_S, in_T pada MCB 3-Fasa atau terminal in_R, in_S, in_T pada PHB 3-Fasa.",
+      "Distribusikan keluaran fasa R, S, T dari pengaman utama: jika memakai MCB 3-Fasa, hubungkan out_R, out_S, out_T ke 3 MCB Grup 1-Fasa; jika memakai PHB 3-Fasa, gunakan keluaran grup out1_L (Grup R), out2_L (Grup S), out3_L (Grup T) langsung ke masukan MCB cabang.",
+      "Bagi fasa keluaran masing-masing grup fasa (R, S, T) ke dua MCB cabang: satu untuk MCB Penerangan dan satu untuk MCB Stop Kontak.",
+      "Hubungkan keluaran MCB Penerangan ke terminal L Lampu pada tiap grup fasa (Grup R -> Lampu 1, Grup S -> Lampu 2, Grup T -> Lampu 3).",
+      "Hubungkan keluaran MCB Stop Kontak ke terminal L Stop Kontak pada tiap grup fasa (Grup R -> Stop Kontak 1, Grup S -> Stop Kontak 2, Grup T -> Stop Kontak 3).",
+      "Hubungkan seluruh terminal Netral (N) pada ke-3 Lampu dan ke-3 Stop Kontak ke terminal Netral (N) Sumber Listrik (atau rel Netral out_N pada PHB 3-Fasa).",
+      "Hubungkan seluruh terminal Ground/Arde (PE) pada ke-3 Stop Kontak ke terminal Ground (PE) Sumber Listrik (atau rel Ground out_PE pada PHB 3-Fasa) demi keselamatan K3 (PUIL).",
+      "Jalankan simulasi dan uji selektivitas proteksi: pastikan semua beban menyala seimbang. Matikan salah satu MCB cabang (hanya bebannya yang mati), lalu matikan salah satu pengaman grup (hanya lantainya yang mati), dan uji pemutus utama."
     ],
     "workingDrawing": {
-      "width": 630,
-      "height": 430,
+      "width": 820,
+      "height": 600,
       "components": [
         {
           "id": "src",
           "type": "Source_3P",
-          "x": 30,
-          "y": 70
+          "x": 25,
+          "y": 190
         },
         {
           "id": "mcb3",
           "type": "MCB_3P",
           "label": "MCB 3P Utama",
-          "x": 170,
-          "y": 95
+          "x": 155,
+          "y": 220
         },
         {
-          "id": "mcb1_1",
+          "id": "mcb_g_r",
           "type": "MCB_1P",
-          "label": "Grup 1 (R)",
-          "x": 320,
-          "y": 35
+          "label": "MCB Grup R (Lt 1)",
+          "x": 285,
+          "y": 55
         },
         {
-          "id": "mcb1_2",
+          "id": "mcb_g_s",
           "type": "MCB_1P",
-          "label": "Grup 2 (S)",
-          "x": 320,
-          "y": 155
+          "label": "MCB Grup S (Lt 2)",
+          "x": 285,
+          "y": 245
         },
         {
-          "id": "mcb1_3",
+          "id": "mcb_g_t",
           "type": "MCB_1P",
-          "label": "Grup 3 (T)",
-          "x": 320,
-          "y": 275
+          "label": "MCB Grup T (Lt 3)",
+          "x": 285,
+          "y": 435
         },
         {
-          "id": "lamp1",
+          "id": "mcb_l_r",
+          "type": "MCB_1P",
+          "label": "MCB Lampu R",
+          "x": 420,
+          "y": 20
+        },
+        {
+          "id": "mcb_s_r",
+          "type": "MCB_1P",
+          "label": "MCB Kontak R",
+          "x": 420,
+          "y": 110
+        },
+        {
+          "id": "mcb_l_s",
+          "type": "MCB_1P",
+          "label": "MCB Lampu S",
+          "x": 420,
+          "y": 210
+        },
+        {
+          "id": "mcb_s_s",
+          "type": "MCB_1P",
+          "label": "MCB Kontak S",
+          "x": 420,
+          "y": 300
+        },
+        {
+          "id": "mcb_l_t",
+          "type": "MCB_1P",
+          "label": "MCB Lampu T",
+          "x": 420,
+          "y": 400
+        },
+        {
+          "id": "mcb_s_t",
+          "type": "MCB_1P",
+          "label": "MCB Kontak T",
+          "x": 420,
+          "y": 490
+        },
+        {
+          "id": "lamp_r",
           "type": "Lamp",
           "label": "Lampu 1 (R)",
-          "x": 470,
-          "y": 45
+          "x": 565,
+          "y": 30
         },
         {
-          "id": "lamp2",
+          "id": "sock_r",
+          "type": "Socket",
+          "label": "Stop Kontak 1 (R)",
+          "x": 565,
+          "y": 120
+        },
+        {
+          "id": "lamp_s",
           "type": "Lamp",
           "label": "Lampu 2 (S)",
-          "x": 470,
-          "y": 165
+          "x": 565,
+          "y": 220
         },
         {
-          "id": "lamp3",
+          "id": "sock_s",
+          "type": "Socket",
+          "label": "Stop Kontak 2 (S)",
+          "x": 565,
+          "y": 310
+        },
+        {
+          "id": "lamp_t",
           "type": "Lamp",
           "label": "Lampu 3 (T)",
-          "x": 470,
-          "y": 285
+          "x": 565,
+          "y": 410
+        },
+        {
+          "id": "sock_t",
+          "type": "Socket",
+          "label": "Stop Kontak 3 (T)",
+          "x": 565,
+          "y": 500
         }
       ],
       "wires": [
@@ -1460,16 +1524,16 @@ export const jobsheetData = [
           "step": 2,
           "via": [
             [
-              130,
-              125
+              125,
+              245
             ],
             [
-              130,
-              75
+              125,
+              200
             ],
             [
-              190,
-              75
+              175,
+              200
             ]
           ]
         },
@@ -1480,16 +1544,16 @@ export const jobsheetData = [
           "step": 2,
           "via": [
             [
-              145,
-              155
+              140,
+              275
             ],
             [
-              145,
-              85
+              140,
+              210
             ],
             [
-              210,
-              85
+              195,
+              210
             ]
           ]
         },
@@ -1500,256 +1564,696 @@ export const jobsheetData = [
           "step": 2,
           "via": [
             [
-              160,
-              185
+              150,
+              305
             ],
             [
-              160,
-              95
+              150,
+              215
             ],
             [
-              230,
-              95
+              215,
+              215
             ]
           ]
         },
         {
           "from": "mcb3.out_R",
-          "to": "mcb1_1.in",
+          "to": "mcb_g_r.in",
           "color": "R",
           "step": 3,
           "via": [
             [
-              190,
-              210
+              175,
+              330
             ],
             [
-              270,
-              210
+              250,
+              330
             ],
             [
-              270,
-              20
+              250,
+              40
             ],
             [
-              350,
-              20
+              315,
+              40
             ]
           ]
         },
         {
           "from": "mcb3.out_S",
-          "to": "mcb1_2.in",
+          "to": "mcb_g_s.in",
           "color": "S",
           "step": 3,
           "via": [
             [
-              210,
-              225
+              195,
+              340
             ],
             [
-              285,
-              225
+              260,
+              340
             ],
             [
-              285,
-              145
+              260,
+              230
             ],
             [
-              350,
-              145
+              315,
+              230
             ]
           ]
         },
         {
           "from": "mcb3.out_T",
-          "to": "mcb1_3.in",
+          "to": "mcb_g_t.in",
           "color": "T",
           "step": 3,
           "via": [
             [
-              230,
-              240
+              215,
+              350
             ],
             [
-              300,
-              240
+              270,
+              350
             ],
             [
-              300,
-              265
+              270,
+              420
             ],
             [
-              350,
-              265
+              315,
+              420
             ]
           ]
         },
         {
-          "from": "mcb1_1.out",
-          "to": "lamp1.L",
+          "from": "mcb_g_r.out",
+          "to": "mcb_l_r.in",
           "color": "R",
           "step": 4,
           "via": [
             [
-              350,
-              135
+              315,
+              160
             ],
             [
-              420,
-              135
+              380,
+              160
             ],
             [
-              420,
-              85
+              380,
+              10
             ],
             [
-              495,
-              85
+              450,
+              10
             ]
           ]
         },
         {
-          "from": "mcb1_2.out",
-          "to": "lamp2.L",
+          "from": "mcb_g_r.out",
+          "to": "mcb_s_r.in",
+          "color": "R",
+          "step": 4,
+          "via": [
+            [
+              315,
+              160
+            ],
+            [
+              380,
+              160
+            ],
+            [
+              380,
+              100
+            ],
+            [
+              450,
+              100
+            ]
+          ]
+        },
+        {
+          "from": "mcb_g_s.out",
+          "to": "mcb_l_s.in",
           "color": "S",
           "step": 4,
           "via": [
             [
-              350,
-              255
+              315,
+              350
             ],
             [
-              420,
-              255
+              380,
+              350
             ],
             [
-              420,
-              205
+              380,
+              200
             ],
             [
-              495,
-              205
+              450,
+              200
             ]
           ]
         },
         {
-          "from": "mcb1_3.out",
-          "to": "lamp3.L",
+          "from": "mcb_g_s.out",
+          "to": "mcb_s_s.in",
+          "color": "S",
+          "step": 4,
+          "via": [
+            [
+              315,
+              350
+            ],
+            [
+              380,
+              350
+            ],
+            [
+              380,
+              290
+            ],
+            [
+              450,
+              290
+            ]
+          ]
+        },
+        {
+          "from": "mcb_g_t.out",
+          "to": "mcb_l_t.in",
           "color": "T",
           "step": 4,
           "via": [
             [
-              350,
+              315,
+              540
+            ],
+            [
+              380,
+              540
+            ],
+            [
+              380,
+              390
+            ],
+            [
+              450,
+              390
+            ]
+          ]
+        },
+        {
+          "from": "mcb_g_t.out",
+          "to": "mcb_s_t.in",
+          "color": "T",
+          "step": 4,
+          "via": [
+            [
+              315,
+              540
+            ],
+            [
+              380,
+              540
+            ],
+            [
+              380,
+              480
+            ],
+            [
+              450,
+              480
+            ]
+          ]
+        },
+        {
+          "from": "mcb_l_r.out",
+          "to": "lamp_r.L",
+          "color": "R",
+          "step": 5,
+          "via": [
+            [
+              450,
+              130
+            ],
+            [
+              520,
+              130
+            ],
+            [
+              520,
+              70
+            ],
+            [
+              590,
+              70
+            ]
+          ]
+        },
+        {
+          "from": "mcb_s_r.out",
+          "to": "sock_r.L",
+          "color": "R",
+          "step": 5,
+          "via": [
+            [
+              450,
+              220
+            ],
+            [
+              520,
+              220
+            ],
+            [
+              520,
+              160
+            ],
+            [
+              590,
+              160
+            ]
+          ]
+        },
+        {
+          "from": "mcb_l_s.out",
+          "to": "lamp_s.L",
+          "color": "S",
+          "step": 5,
+          "via": [
+            [
+              450,
+              320
+            ],
+            [
+              520,
+              320
+            ],
+            [
+              520,
+              260
+            ],
+            [
+              590,
+              260
+            ]
+          ]
+        },
+        {
+          "from": "mcb_s_s.out",
+          "to": "sock_s.L",
+          "color": "S",
+          "step": 5,
+          "via": [
+            [
+              450,
+              410
+            ],
+            [
+              520,
+              410
+            ],
+            [
+              520,
+              350
+            ],
+            [
+              590,
+              350
+            ]
+          ]
+        },
+        {
+          "from": "mcb_l_t.out",
+          "to": "lamp_t.L",
+          "color": "T",
+          "step": 5,
+          "via": [
+            [
+              450,
+              510
+            ],
+            [
+              520,
+              510
+            ],
+            [
+              520,
+              450
+            ],
+            [
+              590,
+              450
+            ]
+          ]
+        },
+        {
+          "from": "mcb_s_t.out",
+          "to": "sock_t.L",
+          "color": "T",
+          "step": 5,
+          "via": [
+            [
+              450,
+              600
+            ],
+            [
+              520,
+              600
+            ],
+            [
+              520,
+              540
+            ],
+            [
+              590,
+              540
+            ]
+          ]
+        },
+        {
+          "from": "lamp_r.N",
+          "to": "src.N",
+          "color": "neutral",
+          "step": 6,
+          "via": [
+            [
+              620,
+              70
+            ],
+            [
+              690,
+              70
+            ],
+            [
+              690,
+              615
+            ],
+            [
+              105,
+              615
+            ],
+            [
+              105,
+              335
+            ],
+            [
+              90,
+              335
+            ]
+          ]
+        },
+        {
+          "from": "sock_r.N",
+          "to": "src.N",
+          "color": "neutral",
+          "step": 6,
+          "via": [
+            [
+              620,
+              160
+            ],
+            [
+              690,
+              160
+            ],
+            [
+              690,
+              615
+            ],
+            [
+              105,
+              615
+            ],
+            [
+              105,
+              335
+            ],
+            [
+              90,
+              335
+            ]
+          ]
+        },
+        {
+          "from": "lamp_s.N",
+          "to": "src.N",
+          "color": "neutral",
+          "step": 6,
+          "via": [
+            [
+              620,
+              260
+            ],
+            [
+              690,
+              260
+            ],
+            [
+              690,
+              615
+            ],
+            [
+              105,
+              615
+            ],
+            [
+              105,
+              335
+            ],
+            [
+              90,
+              335
+            ]
+          ]
+        },
+        {
+          "from": "sock_s.N",
+          "to": "src.N",
+          "color": "neutral",
+          "step": 6,
+          "via": [
+            [
+              620,
+              350
+            ],
+            [
+              690,
+              350
+            ],
+            [
+              690,
+              615
+            ],
+            [
+              105,
+              615
+            ],
+            [
+              105,
+              335
+            ],
+            [
+              90,
+              335
+            ]
+          ]
+        },
+        {
+          "from": "lamp_t.N",
+          "to": "src.N",
+          "color": "neutral",
+          "step": 6,
+          "via": [
+            [
+              620,
+              450
+            ],
+            [
+              690,
+              450
+            ],
+            [
+              690,
+              615
+            ],
+            [
+              105,
+              615
+            ],
+            [
+              105,
+              335
+            ],
+            [
+              90,
+              335
+            ]
+          ]
+        },
+        {
+          "from": "sock_t.N",
+          "to": "src.N",
+          "color": "neutral",
+          "step": 6,
+          "via": [
+            [
+              620,
+              540
+            ],
+            [
+              690,
+              540
+            ],
+            [
+              690,
+              615
+            ],
+            [
+              105,
+              615
+            ],
+            [
+              105,
+              335
+            ],
+            [
+              90,
+              335
+            ]
+          ]
+        },
+        {
+          "from": "sock_r.PE",
+          "to": "src.PE",
+          "color": "earth",
+          "step": 7,
+          "via": [
+            [
+              605,
+              185
+            ],
+            [
+              715,
+              185
+            ],
+            [
+              715,
+              630
+            ],
+            [
+              90,
+              630
+            ],
+            [
+              90,
+              365
+            ]
+          ]
+        },
+        {
+          "from": "sock_s.PE",
+          "to": "src.PE",
+          "color": "earth",
+          "step": 7,
+          "via": [
+            [
+              605,
               375
             ],
             [
-              420,
+              715,
               375
             ],
             [
-              420,
-              325
+              715,
+              630
             ],
             [
-              495,
-              325
+              90,
+              630
+            ],
+            [
+              90,
+              365
             ]
           ]
         },
         {
-          "from": "lamp1.N",
-          "to": "src.N",
-          "color": "neutral",
-          "step": 5,
+          "from": "sock_t.PE",
+          "to": "src.PE",
+          "color": "earth",
+          "step": 7,
           "via": [
             [
-              525,
-              85
+              605,
+              565
             ],
             [
-              580,
-              85
+              715,
+              565
             ],
             [
-              580,
-              410
+              715,
+              630
             ],
             [
-              120,
-              410
+              90,
+              630
             ],
             [
-              120,
-              215
-            ]
-          ]
-        },
-        {
-          "from": "lamp2.N",
-          "to": "src.N",
-          "color": "neutral",
-          "step": 5,
-          "via": [
-            [
-              525,
-              205
-            ],
-            [
-              580,
-              205
-            ],
-            [
-              580,
-              410
-            ],
-            [
-              120,
-              410
-            ],
-            [
-              120,
-              215
-            ]
-          ]
-        },
-        {
-          "from": "lamp3.N",
-          "to": "src.N",
-          "color": "neutral",
-          "step": 5,
-          "via": [
-            [
-              525,
-              325
-            ],
-            [
-              580,
-              325
-            ],
-            [
-              580,
-              410
-            ],
-            [
-              120,
-              410
-            ],
-            [
-              120,
-              215
+              90,
+              365
             ]
           ]
         }
       ],
       "junctions": [
         [
-          580,
-          205
+          380,
+          160
         ],
         [
-          580,
-          325
+          380,
+          350
+        ],
+        [
+          380,
+          540
+        ],
+        [
+          690,
+          160
+        ],
+        [
+          690,
+          260
+        ],
+        [
+          690,
+          350
+        ],
+        [
+          690,
+          450
+        ],
+        [
+          690,
+          540
+        ],
+        [
+          715,
+          375
+        ],
+        [
+          715,
+          565
         ]
       ]
     }

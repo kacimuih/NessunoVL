@@ -205,7 +205,7 @@ export function renderWorkingDrawing(spec, options = {}) {
   }).join('\n');
 
   return `
-    <svg class="wd-svg" viewBox="0 0 ${width} ${height}" width="100%" height="auto"
+    <svg class="wd-svg" viewBox="0 0 ${width} ${height}" width="100%"
          role="img" aria-label="${title}" xmlns="http://www.w3.org/2000/svg">
       <title>${title}</title>
       <desc>${desc}</desc>

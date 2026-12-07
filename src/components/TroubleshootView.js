@@ -6,9 +6,13 @@ import { updateState, state, navigate, saveProgress, undo, redo, pushHistory, st
 import { validateTroubleshoot } from '../utils/troubleshootValidator.js';
 import { detectAllErrors } from '../utils/circuitEvaluator.js';
 import { playBeep, playSuccess, playError, playWarning, playUIClick } from '../utils/audioFeedback.js';
-import { showConfirmDialog } from '../utils/appDialog.js';
-import { renderLabCanvas, getAvailablePaletteItems, applyViewportTransform, fitToView } from './LabCanvas.js';
+import { showConfirmDialog, showToast } from '../utils/appDialog.js';
+import { checkAndNotifyNewUnlocks } from '../utils/progress.js';
+import { renderLabCanvasWhenReady, getAvailablePaletteItems, applyViewportTransform, fitToView } from './LabCanvas.js';
 import { getPaletteThumbnail } from '../data/realisticAssets.js';
+import { createElectricDeco } from './ElectricDeco.js';
+import { autoStartTour, getHelpButtonHTML } from './TourGuide.js';
+import { getSilhouette } from './cardSilhouettes.js';
 
 // Session memory for active tab per troubleshoot scenario
 const _troubleshootTabMemory = new Map();
@@ -102,9 +106,10 @@ export function renderTroubleshootView() {
           <span class="btn-icon"><i class="bi ${state.canvas.isSimulating ? 'bi-stop-fill' : 'bi-play-fill'}"></i></span><span class="btn-text"> ${state.canvas.isSimulating ? 'Stop' : 'Simulasikan'}</span>
         </button>
 
-        <button class="btn-toolbar btn-accent-outline" id="btn-ts-validate" style="font-weight:700;" title="Validasi Perbaikan Rangkaian" aria-label="Validasi Perbaikan Rangkaian">
+        <button class="btn-toolbar btn-accent-outline" id="btn-ts-validate" data-tour="trouble-check" style="font-weight:700;" title="Validasi Perbaikan Rangkaian" aria-label="Validasi Perbaikan Rangkaian">
           <span class="btn-icon"><i class="bi bi-check-circle-fill"></i></span><span class="btn-text"> Validasi Perbaikan</span>
         </button>
+        ${getHelpButtonHTML('troubleshoot')}
       </div>
     </nav>
 
@@ -121,7 +126,7 @@ export function renderTroubleshootView() {
     <!-- Main Workspace Container -->
     <div class="jobsheet-workspace ${isInstructionCollapsed ? 'instruction-collapsed' : ''}">
       <!-- Left Panel: Trouble Shoot Investigation Panel -->
-      <aside class="jobsheet-instruction-panel" id="panel-instr">
+      <aside class="jobsheet-instruction-panel" id="panel-instr" data-tour="trouble-report">
           
           <!-- Case Header & Badge -->
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
@@ -329,7 +334,7 @@ export function renderTroubleshootView() {
           </button>
 
           <!-- Main Canvas Area -->
-          <div class="canvas-wrapper" id="canvas-container">
+          <div class="canvas-wrapper" id="canvas-container" data-tour="trouble-canvas">
             <!-- Lab Canvas will render here dynamically -->
           </div>
 
@@ -355,8 +360,8 @@ export function renderTroubleshootView() {
   container.innerHTML = html;
   document.body.classList.toggle('canvas-active', !!state.instructionCollapsed);
 
-  // Render SVG Lab Canvas inside its wrapper
-  renderLabCanvas(document.getElementById('canvas-container'));
+  // Render SVG Lab Canvas inside its wrapper (tunggu font siap maks 1.5s di render pertama)
+  renderLabCanvasWhenReady(document.getElementById('canvas-container'));
 
   // ─── Attach Workspace Event Listeners ─────────────────────────────────────
 
@@ -504,6 +509,7 @@ export function renderTroubleshootView() {
       state.troubleshootProgress = state.troubleshootProgress || {};
       state.troubleshootProgress[scenario.id] = 'done';
       saveProgress();
+      checkAndNotifyNewUnlocks((msg) => showToast(msg, 3400));
       showValidationSuccessModal(scenario, res.message);
     } else {
       playError();
@@ -618,6 +624,9 @@ export function renderTroubleshootView() {
       btnToggleWireMode.classList.toggle('active', isOrtho);
     });
   }
+
+  // Tur otomatis workspace Trouble Shoot
+  autoStartTour('troubleshoot');
 }
 
 // ─── Scenario Selection List ────────────────────────────────────────────────
@@ -634,10 +643,12 @@ function renderTroubleshootSelectionList(container) {
       </div>
       <div class="nav-actions">
         <span class="nav-meta">Investigasi Kasus Lapangan</span>
+        ${getHelpButtonHTML('troubleshoot_list')}
       </div>
     </nav>
 
-    <div class="home-container jobsheet-selection-page">
+    <div class="home-container jobsheet-selection-page has-deco">
+      ${createElectricDeco('trouble')}
       <header style="text-align: center; margin-bottom: 24px;">
         <h2 style="font-size: 1.8rem; font-weight:800; margin-bottom: 6px;">Pusat Diagnosis Gangguan Listrik</h2>
         <p style="color:var(--text-secondary); font-size:0.95rem; max-width:640px; margin: 0 auto;">
@@ -645,7 +656,7 @@ function renderTroubleshootSelectionList(container) {
         </p>
       </header>
 
-      <div class="home-grid" style="grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));">
+      <div class="home-grid" data-tour="troubleshoot-list-grid" style="grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));">
   `;
 
   TROUBLESHOOT_SCENARIOS.forEach((s, index) => {
@@ -653,6 +664,7 @@ function renderTroubleshootSelectionList(container) {
 
     html += `
       <div class="menu-card" id="card-${s.id}" style="padding: 20px; min-height: 220px; display:flex; flex-direction:column; justify-content:space-between;">
+        ${getSilhouette(s.id)}
         <div>
           <div style="display:flex; justify-content:space-between; align-items:center; width:100%; margin-bottom: 10px;">
             <span style="font-size:0.75rem; font-weight:800; background:rgba(245, 158, 11, 0.15); color:#f59e0b; padding:2px 8px; border-radius:4px; border:1px solid rgba(245, 158, 11, 0.3);">
@@ -711,6 +723,9 @@ function renderTroubleshootSelectionList(container) {
       });
     }
   });
+
+  // Tur otomatis daftar Trouble Shoot
+  autoStartTour('troubleshoot_list');
 }
 
 // ─── Modal Helpers ──────────────────────────────────────────────────────────

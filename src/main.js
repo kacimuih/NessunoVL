@@ -7,10 +7,19 @@ import { renderJobsheetView } from './components/JobsheetView.js';
 import { renderTroubleshootView } from './components/TroubleshootView.js';
 import { renderSettingsView } from './components/SettingsView.js';
 import { renderComponentDetailPage } from './components/ComponentDetailView.js';
+import { renderPresetDemoView } from './components/PresetDemoView.js';
 import { MATERI_PRESETS } from './data/materiPresets.js';
 import { TROUBLESHOOT_SCENARIOS } from './data/troubleshootData.js';
 import { resetAnnouncedErrorAlerts, disposeLabCanvas } from './components/LabCanvas.js';
 import { playUIClick } from './utils/audioFeedback.js';
+import { showToast } from './utils/appDialog.js';
+import {
+  bindProgressContext,
+  initProgressFromStore,
+  isViewAllowed,
+  getLockMessage,
+  resetAllLearningProgress
+} from './utils/progress.js';
 
 // Safe localStorage wrapper
 export const store = {
@@ -64,7 +73,7 @@ bgmAudio.addEventListener('error', () => {
 
 // Global application state
 export const state = {
-  currentView: 'splash', // 'splash', 'home', 'materi', 'jobsheet', 'canvas_free', 'troubleshoot', 'settings'
+  currentView: (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('view')) || 'splash', // 'splash', 'home', 'materi', 'component_detail', 'jobsheet', 'canvas_free', 'preset_demo', 'troubleshoot', 'settings'
   theme: store.get('theme', 'dark'),
   fontSize: store.get('fontSize', 'medium'),
   volume: parseInt(store.get('volume', '50'), 10) || 50,
@@ -77,6 +86,8 @@ export const state = {
   // Materi State
   activeMateriId: 'k3lh',
   activeComponentDetailId: null,
+  materiSidebarCollapsed: store.get('materiSidebarCollapsed', 'false') === 'true',
+  presetDemoOrigin: null, // { view: 'materi' | 'component_detail', detailId: string | null }
   
   // Jobsheet State
   activeJobsheetId: null, // null means "Free Mode" if view is 'canvas_free'
@@ -91,6 +102,14 @@ export const state = {
     currentHintIndex: 0,
     solutionRevealed: false
   },
+
+  // Progressive Stage Lock & Teacher Mode State
+  materiDibaca: [],
+  unlockedSeen: [],
+  lockedSeen: [],
+  unlockAnimDone: [],
+  unlockAll: false,
+  teacherPinHash: '',
 
   // Lab Canvas & Wiring State
   canvas: {
@@ -108,6 +127,8 @@ export const state = {
     showGrid: store.get('showGrid', 'true') !== 'false',
     snapToGrid: store.get('snapToGrid', 'true') !== 'false',
     wireMode: store.get('wireMode', 'ortho'), // 'ortho' | 'free'
+    activePreset: null,
+    interactOnly: false,
   },
 
 
@@ -116,6 +137,9 @@ export const state = {
   history: [],
   historyIndex: -1
 };
+
+bindProgressContext(state, store);
+initProgressFromStore(state, store);
 
 // Initialize app-level styles based on theme
 function applyInitialTheme() {
@@ -140,6 +164,24 @@ export function updateState(updater) {
 
 // Router to switch views
 export function navigate(view, extras = {}) {
+  // Resolve valid target view for preset_demo before guard & canvas initialization
+  let targetView = view;
+  let presetData = null;
+  if (view === 'preset_demo') {
+    if (extras.presetKey && MATERI_PRESETS[extras.presetKey]) {
+      presetData = MATERI_PRESETS[extras.presetKey];
+    } else {
+      targetView = 'home';
+    }
+  }
+
+  // Guard kunci fitur bertahap di satu tempat (semua akses mengikuti syarat tahap)
+  if (!isViewAllowed(targetView, extras)) {
+    playUIClick();
+    showToast(getLockMessage(targetView, extras), 3200);
+    return false;
+  }
+
   if (extras.restoreScroll) {
     _pendingRestoreScroll = true;
   }
@@ -147,27 +189,50 @@ export function navigate(view, extras = {}) {
   // Save settings or progress before navigating if needed
   saveProgress();
 
-  const prevIsCanvas = state.currentView === 'canvas_free' || 
-    (state.currentView === 'jobsheet' && state.activeJobsheetId) || 
-    (state.currentView === 'troubleshoot' && state.activeTroubleshootId);
-  const nextIsCanvas = view === 'canvas_free' || 
-    (view === 'jobsheet' && extras.jobsheetId) || 
-    (view === 'troubleshoot' && extras.scenarioId);
+  const prevView = state.currentView;
+  const prevDetailId = state.activeComponentDetailId;
+
+  const prevIsCanvas = prevView === 'canvas_free' ||
+    prevView === 'preset_demo' ||
+    (prevView === 'jobsheet' && state.activeJobsheetId) ||
+    (prevView === 'troubleshoot' && state.activeTroubleshootId);
+  const nextIsCanvas = targetView === 'canvas_free' ||
+    targetView === 'preset_demo' ||
+    (targetView === 'jobsheet' && extras.jobsheetId) ||
+    (targetView === 'troubleshoot' && extras.scenarioId);
 
   if (prevIsCanvas && !nextIsCanvas) {
     disposeLabCanvas();
   }
 
   // Play UI click except when entering Jobsheet or Free Mode canvas
-  const isEnteringCanvas = (view === 'canvas_free') || (view === 'jobsheet' && extras.jobsheetId);
+  const isEnteringCanvas = (targetView === 'canvas_free') || (targetView === 'preset_demo') || (targetView === 'jobsheet' && extras.jobsheetId);
   if (!isEnteringCanvas) {
     playUIClick();
   }
 
-  state.currentView = view;
-  
+  state.currentView = targetView;
+
   // Configure states based on view
-  if (view === 'canvas_free') {
+  if (targetView === 'preset_demo' && presetData) {
+    state.activeJobsheetId = null;
+    state.presetDemoOrigin = extras.fromView
+      ? { view: extras.fromView, detailId: extras.detailId || null }
+      : (prevView === 'component_detail'
+          ? { view: 'component_detail', detailId: prevDetailId || null }
+          : { view: 'materi', detailId: null });
+
+    resetCanvasState({ skipPowerSource: true });
+    state.canvas.components = JSON.parse(JSON.stringify(presetData.components));
+    state.canvas.wires = JSON.parse(JSON.stringify(presetData.wires));
+    state.canvas.activePreset = {
+      key: extras.presetKey,
+      label: presetData.label
+    };
+    state.canvas.interactOnly = true;
+    state.canvas.isSimulating = true;
+    state.canvas._presetNeedsFit = true;
+  } else if (targetView === 'canvas_free') {
     state.activeJobsheetId = null;
     resetCanvasState();
 
@@ -182,7 +247,7 @@ export function navigate(view, extras = {}) {
     } else {
       state.canvas.activePreset = null;
     }
-  } else if (view === 'jobsheet') {
+  } else if (targetView === 'jobsheet') {
     // If opening jobsheets, use specific jobsheetId if provided; otherwise null to show selection list
     if (extras.jobsheetId) {
       state.activeJobsheetId = extras.jobsheetId;
@@ -190,7 +255,7 @@ export function navigate(view, extras = {}) {
       state.activeJobsheetId = null;
     }
     resetCanvasState();
-  } else if (view === 'troubleshoot') {
+  } else if (targetView === 'troubleshoot') {
     if (extras.scenarioId) {
       state.activeTroubleshootId = extras.scenarioId;
       resetCanvasState();
@@ -202,14 +267,17 @@ export function navigate(view, extras = {}) {
       }
     } else {
       state.activeTroubleshootId = null;
+      state.canvas.interactOnly = false;
     }
-  } else if (view === 'component_detail') {
-    state.activeComponentDetailId = extras.detailId || null;
+  } else {
+    state.canvas.interactOnly = false;
+    if (targetView === 'component_detail') {
+      state.activeComponentDetailId = extras.detailId || null;
+    }
   }
 
-
-  // Record history baseline for canvas
-  if (view === 'canvas_free' || view === 'jobsheet' || (view === 'troubleshoot' && state.activeTroubleshootId)) {
+  // Record history baseline for editable canvas views (not for interactOnly preset_demo)
+  if (targetView === 'canvas_free' || targetView === 'jobsheet' || (targetView === 'troubleshoot' && state.activeTroubleshootId)) {
     initHistory();
   }
 
@@ -217,7 +285,7 @@ export function navigate(view, extras = {}) {
 }
 
 // Reset canvas variables for a clean slate
-function resetCanvasState() {
+function resetCanvasState(options = {}) {
   resetAnnouncedErrorAlerts();
   const currentViewMode = state.canvas ? (state.canvas.viewMode || 'schematic') : 'schematic';
   const currentShowGrid = state.canvas ? (state.canvas.showGrid !== false) : true;
@@ -238,9 +306,11 @@ function resetCanvasState() {
   state.canvas.snapToGrid = currentSnapToGrid;
   state.canvas.wireMode = currentWireMode;
   state.canvas.activePreset = null;
+  state.canvas.interactOnly = false;
+  state.canvas._presetNeedsFit = false;
   
-  // Add initial power source depending on jobsheet (skip for troubleshoot as scenarios define their own)
-  if (state.currentView !== 'troubleshoot') {
+  // Add initial power source depending on jobsheet (skip for troubleshoot & preset_demo)
+  if (!options.skipPowerSource && state.currentView !== 'troubleshoot') {
     initPowerSource();
   }
 }
@@ -288,8 +358,7 @@ export function saveProgress() {
 
 // Clear all data
 export function resetAllProgress() {
-  state.jobsheetProgress = {};
-  state.troubleshootProgress = {};
+  resetAllLearningProgress(state, store);
   saveProgress();
   navigate('home');
 }
@@ -304,6 +373,9 @@ export function initHistory() {
 }
 
 export function pushHistory() {
+  if (state.canvas && state.canvas.interactOnly) {
+    return;
+  }
   // Slice any forward history if we were in middle of undo
   if (state.historyIndex < state.history.length - 1) {
     state.history = state.history.slice(0, state.historyIndex + 1);
@@ -359,6 +431,18 @@ export function redo() {
 // --- Core Renderer ---
 function renderViewInternal() {
   const view = state.currentView;
+
+  const guardExtras = view === 'jobsheet' && state.activeJobsheetId
+    ? { jobsheetId: state.activeJobsheetId }
+    : {};
+  if (!isViewAllowed(view, guardExtras)) {
+    state.currentView = 'home';
+    state.activeJobsheetId = null;
+    state.activeTroubleshootId = null;
+    state.canvas.interactOnly = false;
+    renderHomeScreen();
+    return;
+  }
   
   if (view === 'splash') {
     renderSplashScreen();
@@ -370,6 +454,14 @@ function renderViewInternal() {
     renderMateriView();
   } else if (view === 'jobsheet' || view === 'canvas_free') {
     renderJobsheetView();
+  } else if (view === 'preset_demo') {
+    if (!state.canvas.activePreset || !MATERI_PRESETS[state.canvas.activePreset.key]) {
+      state.currentView = 'home';
+      state.canvas.interactOnly = false;
+      renderHomeScreen();
+      return;
+    }
+    renderPresetDemoView();
   } else if (view === 'troubleshoot') {
     renderTroubleshootView();
   } else if (view === 'settings') {
@@ -420,6 +512,9 @@ function isBackNavigation(prevKey, nextKey) {
   if (!prevKey || !nextKey) return false;
   const [prevView, prevDetailId, prevJsId, prevTsId] = prevKey.split('|');
   const [nextView, nextDetailId, nextJsId, nextTsId] = nextKey.split('|');
+
+  // Pratinjau preset -> Materi / Detail komponen
+  if (prevView === 'preset_demo' && (nextView === 'materi' || nextView === 'component_detail')) return true;
 
   // Detail komponen -> Materi
   if (prevView === 'component_detail' && nextView === 'materi') return true;
@@ -515,8 +610,9 @@ export function renderView() {
   renderViewInternal();
 
   if (viewChanged) {
-    const isCanvasView = state.currentView === 'canvas_free' || 
-      (state.currentView === 'jobsheet' && state.activeJobsheetId) || 
+    const isCanvasView = state.currentView === 'canvas_free' ||
+      state.currentView === 'preset_demo' ||
+      (state.currentView === 'jobsheet' && state.activeJobsheetId) ||
       (state.currentView === 'troubleshoot' && state.activeTroubleshootId);
     if (!isCanvasView) {
       document.body.classList.remove('canvas-active');
@@ -534,6 +630,18 @@ export function renderView() {
 
 // Initialize Application on Window Load
 window.addEventListener('DOMContentLoaded', () => {
+  const initialExtras = state.currentView === 'jobsheet' && state.activeJobsheetId
+    ? { jobsheetId: state.activeJobsheetId }
+    : {};
+  const invalidPreset = state.currentView === 'preset_demo' &&
+    (!state.canvas.activePreset || !MATERI_PRESETS[state.canvas.activePreset.key]);
+
+  if (invalidPreset || !isViewAllowed(state.currentView, initialExtras)) {
+    state.currentView = 'home';
+    state.activeJobsheetId = null;
+    state.activeTroubleshootId = null;
+    state.canvas.interactOnly = false;
+  }
   applyInitialTheme();
   renderView();
 });

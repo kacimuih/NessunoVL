@@ -31,8 +31,6 @@ export function resolveAssetUrl(path) {
 }
 
 export const REALISTIC_ASSETS = {
-  Source_1P:     { default: 'src/assets/images/sumber-1p.png' },
-  Source_3P:     { default: 'src/assets/images/sumber-3p.png' },
   MCB_1P:        { on: 'src/assets/images/mcb-1p-on.png',  off: 'src/assets/images/mcb-1p-off.png' },
   MCB_3P:        { on: 'src/assets/images/mcb-3p-on.png',  off: 'src/assets/images/mcb-3p-off.png' },
   SwitchSingle:  { on: 'src/assets/images/saklar-tunggal-on.png', off: 'src/assets/images/saklar-tunggal-off.png' },
@@ -108,4 +106,25 @@ export function getPaletteThumbnail(type) {
   // or "default" for static components (Source, Socket, TerminalBlock)
   const rawPath = assetGroup.off || assetGroup.default || assetGroup.on || null;
   return rawPath ? resolveAssetUrl(rawPath) : null;
+}
+
+let _assetsPreloaded = false;
+
+/**
+ * Preloads all realistic component images into the browser cache so switching modes
+ * or rendering components on slow networks does not show blank frames.
+ */
+export function preloadRealisticAssets() {
+  if (_assetsPreloaded || typeof Image === 'undefined') return;
+  _assetsPreloaded = true;
+
+  const seen = new Set();
+  Object.values(REALISTIC_ASSETS).forEach(group => {
+    Object.values(group).forEach(rawPath => {
+      if (!rawPath || seen.has(rawPath)) return;
+      seen.add(rawPath);
+      const img = new Image();
+      img.src = resolveAssetUrl(rawPath);
+    });
+  });
 }

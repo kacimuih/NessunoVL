@@ -3,6 +3,11 @@ import { navigate, state } from '../main.js';
 import { playUIClick } from '../utils/audioFeedback.js';
 import { findGridItemDetail } from './MateriView.js';
 import { resolveAssetUrl } from '../data/realisticAssets.js';
+import { autoStartTour, getHelpButtonHTML } from './TourGuide.js';
+import { markMateriRead } from '../utils/progress.js';
+import { showToast } from '../utils/appDialog.js';
+
+let _detailReadTimer = null;
 import { renderMcbMechanismWidget } from './McbMechanismWidget.js';
 import { renderFuseMechanismWidget } from './FuseMechanismWidget.js';
 import { renderSwitchSingleMechanismWidget } from './SwitchSingleMechanismWidget.js';
@@ -95,6 +100,7 @@ export function renderComponentDetailPage(detailId) {
       </div>
       <div class="nav-actions">
         <span class="nav-meta">SMK TITL - Kelas XI</span>
+        ${getHelpButtonHTML('component_detail')}
       </div>
     </nav>
 
@@ -103,13 +109,13 @@ export function renderComponentDetailPage(detailId) {
         <i class="bi bi-arrow-left"></i> Kembali ke Materi
       </button>
 
-      <div class="detail-hero">
+      <div class="detail-hero" data-tour="detail-hero">
         ${imgSrc ? `<img src="${imgSrc}" alt="${item.name}" class="detail-hero-img" fetchpriority="high" decoding="async" width="200" height="180" onerror="this.style.display='none'"/>` : (symClass ? `<div class="detail-hero-icon" aria-hidden="true"><i class="bi ${symClass}"></i></div>` : '')}
         <h1>${item.name}</h1>
         <p class="detail-summary">${item.desc}</p>
       </div>
 
-      <section class="detail-section">
+      <section class="detail-section" data-tour="detail-theory">
         <h2><i class="bi bi-gear-wide-connected" style="margin-right: 8px; color: var(--accent-color);"></i>Penjelasan & Teori</h2>
         <div class="detail-content">
           ${item.detail.content ? `<p style="line-height: 1.6; margin-bottom: 12px;">${item.detail.content}</p>` : ''}
@@ -125,7 +131,7 @@ export function renderComponentDetailPage(detailId) {
       ${sections.map(renderSection).join('')}
 
       ${partsImgSrc || parts.length ? `
-      <section class="detail-section">
+      <section class="detail-section" data-tour="detail-parts">
         <h2><i class="bi bi-diagram-3-fill" style="margin-right: 8px; color: var(--accent-color);"></i>Bagian-Bagian Komponen</h2>
         ${partsImgSrc ? `
           <div class="detail-parts-img-wrapper">
@@ -141,7 +147,7 @@ export function renderComponentDetailPage(detailId) {
       ` : ''}
 
       ${item.detail && item.detail.hasInteractiveMechanism ? `
-      <section class="detail-section">
+      <section class="detail-section" data-tour="detail-mechanism">
         <h2><i class="bi bi-cpu" style="margin-right: 8px; color: var(--accent-color);"></i>Aktivitas Interaktif & Simulasi</h2>
         <div id="mcb-mechanism-container"></div>
       </section>
@@ -149,7 +155,7 @@ export function renderComponentDetailPage(detailId) {
 
       ${item.presetKey ? `
         <div style="margin-top: 32px; text-align: center;">
-          <button class="btn-accent btn-try-simulator" data-preset="${item.presetKey}" style="padding: 12px 28px; font-size: 1rem; border-radius: 10px; cursor: pointer; display: inline-flex; align-items: center; gap: 8px;">
+          <button class="btn-accent btn-try-simulator" data-tour="detail-simulator" data-preset="${item.presetKey}" style="padding: 12px 28px; font-size: 1rem; border-radius: 10px; cursor: pointer; display: inline-flex; align-items: center; gap: 8px;">
             <i class="bi bi-cpu-fill"></i> Coba di Simulator
           </button>
         </div>
@@ -177,7 +183,27 @@ export function renderComponentDetailPage(detailId) {
   if (tryBtn) {
     tryBtn.addEventListener('click', () => {
       playUIClick();
-      navigate('canvas_free', { presetKey: item.presetKey });
+      navigate('preset_demo', { presetKey: item.presetKey, fromView: 'component_detail', detailId: item.detailId });
     });
   }
+
+  // Pencatatan modul induk "dibaca" bila detail dibaca minimal 5 detik
+  if (_detailReadTimer) {
+    clearTimeout(_detailReadTimer);
+    _detailReadTimer = null;
+  }
+  const parentModuleId = state.activeMateriId;
+  if (parentModuleId) {
+    _detailReadTimer = setTimeout(() => {
+      _detailReadTimer = null;
+      if (state.currentView !== 'component_detail' || !app.isConnected) return;
+      const res = markMateriRead(parentModuleId);
+      if (res.added && res.newlyUnlocked && res.newlyUnlocked.length > 0) {
+        res.newlyUnlocked.forEach(st => showToast(`Fitur ${st.label} terbuka!`, 3400));
+      }
+    }, 5000);
+  }
+
+  // Tur otomatis Detail Komponen
+  autoStartTour('component_detail');
 }

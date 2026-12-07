@@ -31,6 +31,15 @@ export function validateJobsheet(jobsheetId, canvasState) {
         c.state.on = true;
         c.state.tripped = false;
         mcbFound = true;
+      } else if (c.type === 'PanelPHB') {
+        c.state = c.state || {};
+        Object.assign(c.state, {
+          mainOn: true, mainTripped: false,
+          group1On: true, group1Tripped: false,
+          group2On: true, group2Tripped: false,
+          group3On: true, group3Tripped: false,
+        });
+        mcbFound = true;
       }
     });
     return mcbFound;
@@ -317,51 +326,154 @@ export function validateJobsheet(jobsheetId, canvasState) {
       }
 
       case 'js8': {
-        // Goal: 3-Phase balancing. Main MCB 3P feeding 3 MCB 1P, feeding 3 lamps respectively.
+        // Goal: 3-Phase hierarchical distribution (PHB Bertingkat).
+        // Main Protection (MCB 3P or PanelPHB) -> Group Protections (R, S, T) -> Branch MCBs (Light & Socket) -> Loads.
         const source3P = components.find(c => c.type === 'Source_3P');
-        const mcb3P = components.find(c => c.type === 'MCB_3P');
+        const mainProt = components.find(c => c.type === 'MCB_3P') || components.find(c => c.type === 'PanelPHB');
         const mcb1P = components.filter(c => c.type === 'MCB_1P');
         const lamps = components.filter(c => c.type === 'Lamp');
+        const sockets = components.filter(c => c.type === 'Socket');
 
         if (!source3P) return { success: false, message: "Butuh Sumber Listrik 3-Fasa." };
-        if (!mcb3P) return { success: false, message: "Butuh MCB 3-Fasa sebagai pengaman utama." };
-        if (mcb1P.length < 3) return { success: false, message: "Butuh minimal 3 buah MCB 1-Fasa (untuk pembagian grup R, S, T)." };
-        if (lamps.length < 3) return { success: false, message: "Butuh minimal 3 Lampu sebagai representasi beban tiap fasa." };
+        if (!mainProt) return { success: false, message: "Butuh MCB 3-Fasa atau PHB 3-Fasa sebagai pengaman utama panel." };
+        const usesPHB = mainProt.type === 'PanelPHB';
 
-        // Turn all MCBs ON
-        mcb3P.state = { on: true };
-        mcb1P.forEach(m => m.state = { on: true });
+        const minMCB1P = usesPHB ? 6 : 9;
+        if (mcb1P.length < minMCB1P) {
+          return {
+            success: false,
+            message: usesPHB
+              ? `Butuh minimal 6 buah MCB 1-Fasa untuk cabang Penerangan & Stop Kontak (pemutus grup R, S, T sudah ada di dalam PHB). Saat ini baru terpasang ${mcb1P.length}.`
+              : `Butuh minimal 9 buah MCB 1-Fasa (3 MCB Pengaman Grup fasa R, S, T dan 6 MCB Cabang untuk Penerangan & Stop Kontak). Saat ini baru terpasang ${mcb1P.length}.`
+          };
+        }
+        if (lamps.length < 3) return { success: false, message: "Butuh minimal 3 Lampu sebagai beban penerangan (1 lampu per grup fasa)." };
+        if (sockets.length < 3) return { success: false, message: "Butuh minimal 3 Stop Kontak sebagai beban kotak kontak (1 stop kontak per grup fasa)." };
 
-        const res = evaluateCircuit({ components, wires });
-        if (res.shortCircuit) return { success: false, message: "Rangkaian mengalami korsleting!" };
+        // 1. Turn all MCBs ON
+        turnOnMCBs();
 
-        // Use potentials from evaluateCircuit (accurate BFS-based, accounts for MCB states).
-        // pinToRoot maps each pin ID to its DSU root; potentials maps root → { R, S, T, N, PE }.
-        // This replaces the broken `new UnionFind()` which was never imported in this file.
-        const { pinToRoot, potentials } = res;
+        const resAllOn = evaluateCircuit({ components, wires });
+        if (resAllOn.shortCircuit) {
+          restoreBackup();
+          return { success: false, message: "Rangkaian mengalami korsleting!" };
+        }
 
-        function getPhaseSourceConnected(lampId) {
-          const lampLRoot = pinToRoot && pinToRoot[`${lampId}_L`];
-          if (!lampLRoot || !potentials) return null;
-          const pot = potentials[lampLRoot];
+        // Check if any socket has ground swapped with phase/neutral
+        const hasArdePolarError = resAllOn.alerts.some(a => a.id.startsWith('socket_polar_'));
+        if (hasArdePolarError) {
+          restoreBackup();
+          return { success: false, message: "Salah menyambung kabel Grounding ke lubang Fasa/Netral pada Stop Kontak." };
+        }
+
+        // Check if any socket has missing PE
+        const hasArdeError = resAllOn.alerts.some(a => a.id.startsWith('grounding_'));
+        if (hasArdeError) {
+          restoreBackup();
+          return { success: false, message: "Hampir Benar! Namun kabel Ground/Arde (PE) belum dipasang ke terminal arde stop kontak." };
+        }
+
+        // Check if all lamps are energized
+        const unpoweredLamp = lamps.find(l => {
+          const evalL = resAllOn.components.find(c => c.id === l.id);
+          return !evalL || !evalL.state.on;
+        });
+        if (unpoweredLamp) {
+          restoreBackup();
+          return { success: false, message: "Ada Lampu yang belum menyala. Pastikan kabel Fasa dari MCB penerangan dan Netral sudah terhubung." };
+        }
+
+        // Check if all sockets are energized
+        const unpoweredSocket = sockets.find(s => {
+          const evalS = resAllOn.components.find(c => c.id === s.id);
+          return !evalS || !evalS.state.on;
+        });
+        if (unpoweredSocket) {
+          restoreBackup();
+          return { success: false, message: "Ada Stop Kontak yang belum bertegangan. Pastikan kabel Fasa dari MCB stop kontak dan Netral sudah terhubung." };
+        }
+
+        // 2. Check Phase Balancing (all 3 phases R, S, T must feed the loads)
+        const { pinToRoot, potentials } = resAllOn;
+        function getPhaseSourceConnected(compId, pin = 'L') {
+          const root = pinToRoot && pinToRoot[`${compId}_${pin}`];
+          if (!root || !potentials) return null;
+          const pot = potentials[root];
           if (!pot) return null;
-          // Return which phase potential is present on this lamp's L terminal
           if (pot.R) return 'R';
           if (pot.S) return 'S';
           if (pot.T) return 'T';
           return null;
         }
 
-        const phases = lamps.map(l => getPhaseSourceConnected(l.id));
-        const connectedPhasesCount = new Set(phases.filter(p => p !== null)).size;
+        const lampPhases = lamps.map(l => getPhaseSourceConnected(l.id, 'L'));
+        const socketPhases = sockets.map(s => getPhaseSourceConnected(s.id, 'L'));
+        const activePhases = new Set([...lampPhases, ...socketPhases].filter(p => p !== null));
+
+        if (activePhases.size < 3) {
+          restoreBackup();
+          return {
+            success: false,
+            message: "Beban belum seimbang! Pastikan ketiga fasa R, S, dan T masing-masing menyuplai 1 grup (Penerangan & Stop Kontak)."
+          };
+        }
+
+        // 3. Test Hierarchy Level 1: Turn Main Protection OFF -> All loads must be OFF
+        const prevMainState = { ...mainProt.state };
+        if (usesPHB) {
+          mainProt.state.mainOn = false;
+        } else {
+          mainProt.state.on = false;
+        }
+        const resMainOff = evaluateCircuit({ components, wires });
+        const anyLoadOnMainOff = [...lamps, ...sockets].some(load => {
+          const el = resMainOff.components.find(c => c.id === load.id);
+          return el && el.state.on;
+        });
+        mainProt.state = prevMainState; // restore exact previous state
+        if (anyLoadOnMainOff) {
+          restoreBackup();
+          return { success: false, message: "Semua beban harus diproteksi dan melewati pengaman utama 3-Fasa!" };
+        }
+
+        // 4. Test Hierarchy Level 2: Individual branch isolation (turning off one branch MCB must only turn off its load)
+        let branchSelectivityOk = true;
+        for (const lamp of lamps) {
+          let foundControllingMCB = false;
+          for (const mcb of mcb1P) {
+            mcb.state = { on: false };
+            const testRes = evaluateCircuit({ components, wires });
+            const thisLampOff = !testRes.components.find(c => c.id === lamp.id).state.on;
+            const otherLampsOn = lamps.filter(l => l.id !== lamp.id).every(l => testRes.components.find(c => c.id === l.id).state.on);
+            mcb.state = { on: true }; // restore
+            if (thisLampOff && otherLampsOn) {
+              foundControllingMCB = true;
+              break;
+            }
+          }
+          if (!foundControllingMCB) {
+            branchSelectivityOk = false;
+            break;
+          }
+        }
 
         restoreBackup();
 
-        if (connectedPhasesCount < 3) {
-          return { success: false, message: "Beban belum seimbang! Pastikan setiap lampu mendapat suplai dari fasa yang berbeda (R, S, dan T masing-masing 1 lampu)." };
+        if (!branchSelectivityOk) {
+          return {
+            success: false,
+            message: "Selektivitas proteksi belum benar! Setiap beban (Lampu & Stop Kontak) harus memiliki MCB cabang tersendiri."
+          };
         }
 
-        return { success: true, message: "LULUS! Pembagian sirkuit panel PHB 3-fasa terbagi rata (balanced) dan aman." };
+        const hierarchyDesc = usesPHB
+          ? "PHB 3-Fasa (Grup R/S/T) → MCB Penerangan & Stop Kontak"
+          : "MCB 3P → MCB Grup R/S/T → MCB Penerangan & Stop Kontak";
+
+        return {
+          success: true,
+          message: `LULUS! Pembagian panel PHB 3-fasa bertingkat (${hierarchyDesc}) terpasang sempurna, seimbang, dan terproteksi Arde pengaman sesuai standar PUIL.`
+        };
       }
 
 

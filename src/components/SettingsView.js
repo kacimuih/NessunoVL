@@ -1,8 +1,21 @@
 import { updateState, state, navigate, applyBgmSettings, store } from '../main.js';
 import { playUIClick } from '../utils/audioFeedback.js';
-import { showConfirmDialog, showAlertDialog } from '../utils/appDialog.js';
+import { showConfirmDialog, showAlertDialog, showAppDialog, showToast } from '../utils/appDialog.js';
+import {
+  hasTeacherPin,
+  validateNewTeacherPin,
+  verifyTeacherPin,
+  setTeacherUnlockAll,
+  setTeacherPin,
+  resetAllLearningProgress
+} from '../utils/progress.js';
 import { resolveAssetUrl } from '../data/realisticAssets.js';
+import { APP_INFO } from '../data/appInfo.js';
 import { getComponentWiringSVG } from '../components/WiringSymbols.js';
+import { createElectricDeco } from './ElectricDeco.js';
+import { resetAllTours } from '../utils/tourState.js';
+import { autoStartTour, getHelpButtonHTML } from './TourGuide.js';
+import { getSilhouette } from './cardSilhouettes.js';
 
 export function renderSettingsView() {
   const container = document.getElementById('app');
@@ -19,12 +32,15 @@ export function renderSettingsView() {
       </div>
       <div class="nav-actions">
         <span class="nav-meta">Konfigurasi Lab</span>
+        ${getHelpButtonHTML('settings')}
       </div>
     </nav>
 
-    <div class="settings-container">
+    <div class="settings-container has-deco">
+      ${createElectricDeco('settings')}
       <!-- Section 1: Panduan / Tutorial -->
-      <section class="settings-card">
+      <section class="settings-card" data-tour="settings-tutorial">
+        ${getSilhouette('settings')}
         <h3><i class="bi bi-book"></i> Tutorial Penggunaan Lab Perakitan</h3>
         
         <div style="display: flex; flex-direction: column; gap: 16px;">
@@ -753,7 +769,8 @@ export function renderSettingsView() {
       </section>
 
       <!-- Section 2: Pengaturan Aplikasi -->
-      <section class="settings-card">
+      <section class="settings-card" data-tour="settings-config">
+        ${getSilhouette('settings')}
         <h3><i class="bi bi-gear-fill"></i> Pengaturan Dasar</h3>
 
         <!-- Tema visual -->
@@ -825,13 +842,64 @@ export function renderSettingsView() {
         <!-- Reset Progress -->
         <div class="setting-row">
           <div class="setting-info">
-            <h4>Reset Progres Praktik</h4>
-            <p>Hapus semua status penyelesaian Jobsheet (kembali ke awal).</p>
+            <h4>Reset Progres Belajar</h4>
+            <p>Hapus seluruh progres Materi dibaca, Jobsheet, dan Trouble Shoot (kembali terkunci dari awal).</p>
           </div>
           <div class="setting-control">
             <button class="btn-context delete" id="btn-reset-progress" style="border: 1px solid var(--color-error); padding: 8px 16px;">
               Reset Progres
             </button>
+          </div>
+        </div>
+
+        <!-- Tour Guide Management -->
+        <div class="setting-row">
+          <div class="setting-info">
+            <h4>Panduan & Tur Onboarding</h4>
+            <p>Ulangi tur pengenalan aplikasi atau reset riwayat tayang tur.</p>
+          </div>
+          <div class="setting-control" style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <button class="btn-context" id="btn-restart-all-tours" style="border: 1px solid var(--accent-color); color: var(--accent-color); padding: 8px 14px;">
+              <i class="bi bi-arrow-repeat"></i> Ulangi Semua Tur
+            </button>
+            <button class="btn-context" id="btn-reset-tour-status" style="border: 1px solid var(--border-color); padding: 8px 14px;">
+              Reset Status Tur
+            </button>
+          </div>
+        </div>
+
+        <!-- Info Pengembang -->
+        <div class="setting-row">
+          <div class="setting-info">
+            <h4>Info Pengembang</h4>
+            <p>Informasi aplikasi, pengembang, dan kredit.${APP_INFO.versi ? ` <span class="about-row-ver">v${escapeHtml(APP_INFO.versi)}</span>` : ''}</p>
+          </div>
+          <div class="setting-control">
+            <button class="btn-context" id="btn-app-info" aria-label="Lihat Info Pengembang dan Aplikasi" style="border: 1px solid var(--accent-color); color: var(--accent-color); padding: 8px 14px;">
+              <i class="bi bi-info-circle"></i> Lihat Info
+            </button>
+          </div>
+        </div>
+
+        <!-- Mode Guru -->
+        <div class="setting-row">
+          <div class="setting-info">
+            <h4>Mode Guru ${state.unlockAll ? '<span class="lock-teacher-pill"><i class="bi bi-unlock-fill"></i> Aktif</span>' : ''}</h4>
+            <p>Buka semua modul, Jobsheet, dan Trouble Shoot sementara dengan PIN guru untuk demonstrasi kelas.${!hasTeacherPin(state) ? ' <strong>Belum ada PIN tersimpan</strong> — buat PIN terlebih dahulu saat mengaktifkan.' : ''}</p>
+          </div>
+          <div class="setting-control" style="display: flex; gap: 8px; flex-wrap: wrap;">
+            ${state.unlockAll ? `
+              <button class="btn-context" id="btn-teacher-change-pin" style="border: 1px solid var(--border-color); padding: 8px 14px;">
+                <i class="bi bi-key"></i> Ubah PIN
+              </button>
+              <button class="btn-context delete" id="btn-teacher-toggle" style="border: 1px solid var(--color-error); padding: 8px 14px;">
+                <i class="bi bi-lock"></i> Matikan Mode Guru
+              </button>
+            ` : `
+              <button class="btn-context" id="btn-teacher-toggle" style="border: 1px solid var(--accent-color); color: var(--accent-color); padding: 8px 14px;">
+                <i class="bi bi-unlock"></i> Aktifkan Mode Guru
+              </button>
+            `}
           </div>
         </div>
       </section>
@@ -940,25 +1008,438 @@ export function renderSettingsView() {
     });
   }
 
-  // Reset progress
+  // Reset progress (Materi, Jobsheet, Trouble Shoot, & notifikasi tahap terbuka)
   const btnReset = document.getElementById('btn-reset-progress');
   btnReset.addEventListener('click', async () => {
     playUIClick();
     const ok = await showConfirmDialog({
       title: 'Reset Seluruh Progres?',
-      message: 'Seluruh progres Jobsheet akan dihapus. Tindakan ini tidak dapat dibatalkan.',
-      confirmText: 'Ya, Reset Progres',
+      message: 'Seluruh progres Materi dibaca, Jobsheet, dan Trouble Shoot akan dihapus dan fitur terkunci kembali dari awal. Tindakan ini tidak dapat dibatalkan.',
+      confirmText: 'Ya, Reset Semua',
       cancelText: 'Batal',
       variant: 'warning'
     });
     if (ok) {
-      updateState({ jobsheetProgress: {} });
-      store.set('jobsheetProgress', JSON.stringify({}));
+      resetAllLearningProgress(state, store);
       await showAlertDialog({
         variant: 'success',
         title: 'Progres Direset',
-        message: 'Progres penyelesaian latihan berhasil diriset.'
+        message: 'Progres Materi, Jobsheet, dan Trouble Shoot berhasil dihapus.'
       });
     }
   });
+
+  // Ulangi Semua Tur
+  const btnRestartTours = document.getElementById('btn-restart-all-tours');
+  if (btnRestartTours) {
+    btnRestartTours.addEventListener('click', () => {
+      playUIClick();
+      resetAllTours();
+      navigate('home');
+    });
+  }
+
+  // Reset Status Tur
+  const btnResetTourStatus = document.getElementById('btn-reset-tour-status');
+  if (btnResetTourStatus) {
+    btnResetTourStatus.addEventListener('click', async () => {
+      playUIClick();
+      resetAllTours();
+      await showAlertDialog({
+        variant: 'success',
+        title: 'Status Tur Direset',
+        message: 'Status tayang semua tur telah direset. Tur pemandu akan muncul kembali saat Anda membuka setiap halaman.'
+      });
+    });
+  }
+
+  // Info Pengembang dialog
+  const btnAppInfo = document.getElementById('btn-app-info');
+  if (btnAppInfo) {
+    btnAppInfo.addEventListener('click', () => {
+      playUIClick();
+      openDeveloperInfoDialog();
+    });
+  }
+
+  // Mode Guru toggle & Ubah PIN
+  const btnTeacherToggle = document.getElementById('btn-teacher-toggle');
+  if (btnTeacherToggle) {
+    btnTeacherToggle.addEventListener('click', () => {
+      playUIClick();
+      if (state.unlockAll) {
+        setTeacherUnlockAll(false, state, store);
+        showToast('Mode Guru dimatikan. Kunci bertahap aktif kembali.', 2600);
+        renderSettingsView();
+      } else {
+        openTeacherPinModal(hasTeacherPin(state) ? 'unlock' : 'setup');
+      }
+    });
+  }
+
+  const btnTeacherChangePin = document.getElementById('btn-teacher-change-pin');
+  if (btnTeacherChangePin) {
+    btnTeacherChangePin.addEventListener('click', () => {
+      playUIClick();
+      openTeacherPinModal(hasTeacherPin(state) ? 'change' : 'setup');
+    });
+  }
+
+  // Tur otomatis Pengaturan & Tutorial
+  autoStartTour('settings');
+}
+
+function openTeacherPinModal(mode = 'unlock') {
+  const existing = document.getElementById('teacher-pin-overlay');
+  if (existing) existing.remove();
+
+  const isSetup = mode === 'setup';
+  const isChange = mode === 'change';
+  const isCreateOrChange = isSetup || isChange;
+
+  const title = isSetup
+    ? 'Buat PIN Guru'
+    : (isChange ? 'Ubah PIN Mode Guru' : 'Aktifkan Mode Guru');
+  const desc = isSetup
+    ? 'Buat PIN guru baru untuk pertama kali (minimal 6 karakter, bukan kombinasi yang mudah ditebak).'
+    : (isChange
+      ? 'Masukkan PIN lama lalu tentukan PIN baru (minimal 6 karakter).'
+      : 'Masukkan PIN guru untuk membuka semua tahap latihan dan Trouble Shoot.');
+  const submitLabel = isSetup
+    ? 'Simpan & Aktifkan'
+    : (isChange ? 'Simpan PIN' : 'Buka Semua Fitur');
+
+  const fieldsHtml = `
+    ${isChange ? `
+      <div class="lock-pin-field">
+        <label for="teacher-pin-old">PIN Lama</label>
+        <input type="password" id="teacher-pin-old" class="lock-pin-input" autocomplete="off" placeholder="Masukkan PIN guru saat ini" />
+      </div>
+    ` : ''}
+    <div class="lock-pin-field">
+      <label for="teacher-pin-input">${isCreateOrChange ? 'PIN Guru Baru' : 'PIN Guru'}</label>
+      <input type="password" id="teacher-pin-input" class="lock-pin-input" autocomplete="off" placeholder="${isCreateOrChange ? 'Minimal 6 karakter (huruf/angka)' : 'Masukkan PIN guru'}" />
+    </div>
+    ${isCreateOrChange ? `
+      <div class="lock-pin-field">
+        <label for="teacher-pin-confirm">Konfirmasi PIN Baru</label>
+        <input type="password" id="teacher-pin-confirm" class="lock-pin-input" autocomplete="off" placeholder="Ketik ulang PIN baru" />
+      </div>
+    ` : ''}
+    <p class="lock-pin-hint">PIN tersimpan lokal di perangkat ini dalam bentuk hash. Jika lupa, hapus data situs atau kunci <code>teacherPinHash</code> di penyimpanan browser.</p>
+    <p class="lock-pin-error" id="teacher-pin-error" role="alert" hidden></p>
+  `;
+
+  const overlay = document.createElement('div');
+  overlay.id = 'teacher-pin-overlay';
+  overlay.className = 'vr-overlay lock-pin-overlay';
+  overlay.innerHTML = `
+    <div class="vr-dialog vr-info lock-pin-dialog" role="dialog" aria-modal="true" aria-labelledby="lock-pin-title">
+      <div class="lock-pin-hero">
+        <div class="lock-pin-icon-ring"><i class="bi ${isChange ? 'bi-key-fill' : 'bi-shield-lock-fill'}"></i></div>
+        <h3 class="vr-title" id="lock-pin-title">${title}</h3>
+        <p class="lock-pin-subtitle">${desc}</p>
+      </div>
+      <div class="vr-body lock-pin-body">
+        ${fieldsHtml}
+      </div>
+      <div class="vr-actions">
+        <button type="button" class="vr-btn-secondary" id="btn-pin-cancel">Batal</button>
+        <button type="button" class="vr-btn-primary-info" id="btn-pin-submit">${submitLabel}</button>
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(overlay);
+  const oldInputEl = overlay.querySelector('#teacher-pin-old');
+  const inputEl = overlay.querySelector('#teacher-pin-input');
+  const confirmEl = overlay.querySelector('#teacher-pin-confirm');
+  const errEl = overlay.querySelector('#teacher-pin-error');
+  const btnCancel = overlay.querySelector('#btn-pin-cancel');
+  const btnSubmit = overlay.querySelector('#btn-pin-submit');
+
+  const showError = (msg, focusTarget) => {
+    errEl.textContent = msg;
+    errEl.hidden = false;
+    if (focusTarget) focusTarget.focus();
+  };
+
+  const closeModal = () => {
+    document.removeEventListener('keydown', onKey);
+    overlay.remove();
+  };
+
+  const handleSubmit = () => {
+    const val = (inputEl.value || '').trim();
+
+    if (isCreateOrChange) {
+      if (isChange) {
+        const oldVal = (oldInputEl?.value || '').trim();
+        if (!verifyTeacherPin(oldVal, state)) {
+          showError('PIN lama tidak cocok. Periksa kembali PIN saat ini.', oldInputEl);
+          if (oldInputEl) oldInputEl.value = '';
+          return;
+        }
+      }
+
+      const check = validateNewTeacherPin(val);
+      if (!check.valid) {
+        showError(check.reason, inputEl);
+        return;
+      }
+
+      const confirmVal = (confirmEl?.value || '').trim();
+      if (val !== confirmVal) {
+        showError('Konfirmasi PIN tidak cocok. Ketik ulang PIN yang sama.', confirmEl);
+        if (confirmEl) confirmEl.value = '';
+        return;
+      }
+
+      setTeacherPin(val, state, store);
+      if (isSetup) {
+        setTeacherUnlockAll(true, state, store);
+        closeModal();
+        showToast('PIN guru dibuat & Mode Guru aktif — seluruh fitur terbuka.', 2800);
+        renderSettingsView();
+      } else {
+        closeModal();
+        showToast('PIN guru berhasil diperbarui.', 2600);
+      }
+      return;
+    }
+
+    if (!verifyTeacherPin(val, state)) {
+      showError('PIN tidak cocok. Periksa kembali PIN guru.', inputEl);
+      inputEl.value = '';
+      return;
+    }
+
+    setTeacherUnlockAll(true, state, store);
+    closeModal();
+    showToast('Mode Guru aktif — seluruh fitur terbuka.', 2800);
+    renderSettingsView();
+  };
+
+  const onKey = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeModal();
+    }
+  };
+
+  document.addEventListener('keydown', onKey);
+  btnCancel.addEventListener('click', closeModal);
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) closeModal();
+  });
+  btnSubmit.addEventListener('click', handleSubmit);
+  [oldInputEl, inputEl, confirmEl].filter(Boolean).forEach((el) => {
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        handleSubmit();
+      }
+    });
+  });
+  requestAnimationFrame(() => (oldInputEl || inputEl).focus());
+}
+
+function escapeHtml(str) {
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
+/**
+ * Membangun HTML konten dialog Info Pengembang dari APP_INFO.
+ * @returns {string} Markup HTML dialog
+ */
+export function buildAboutDialogHTML(info = APP_INFO) {
+  const nama = (info.nama || '').trim();
+  const subjudul = (info.subjudul || '').trim();
+  const versi = (info.versi || '').trim();
+  const tahun = info.tahun ? String(info.tahun).trim() : '';
+  const instNama = (info.institusi?.nama || '').trim();
+  const instSingkatan = (info.institusi?.singkatan || '').trim();
+  const instLogo = (info.institusi?.logo || '').trim();
+
+  // 1. Logo UNP & Identitas Aplikasi
+  let logoHtml = '';
+  if (instLogo) {
+    const logoUrl = resolveAssetUrl(instLogo);
+    const altText = instNama ? `Logo ${instNama}` : 'Logo Institusi';
+    logoHtml = `
+      <div class="about-logo-wrap">
+        <img class="about-logo" src="${escapeHtml(logoUrl)}" alt="${escapeHtml(altText)}" />
+        ${instNama ? `<span class="about-logo-fallback" hidden>${escapeHtml(instNama)}</span>` : ''}
+      </div>
+    `;
+  } else if (instNama) {
+    logoHtml = `
+      <div class="about-logo-wrap is-fallback">
+        <span class="about-logo-fallback">${escapeHtml(instNama)}</span>
+      </div>
+    `;
+  }
+
+  const headerHtml = `
+    <div class="about-hero">
+      ${logoHtml}
+      ${nama ? `<h3 class="about-title">${escapeHtml(nama)}</h3>` : ''}
+      ${subjudul ? `<p class="about-subtitle">${escapeHtml(subjudul)}</p>` : ''}
+    </div>
+  `;
+
+  // 2. Versi & Tahun
+  const verParts = [versi ? `Versi ${versi}` : '', tahun].filter(Boolean);
+  const versionHtml = verParts.length
+    ? `<div class="about-version">${escapeHtml(verParts.join(' · '))}</div>`
+    : '';
+
+  // 3. Pengembang, Dosen Pembimbing, Institusi
+  const metaRows = [];
+  if (info.pengembang?.nama) {
+    metaRows.push({
+      label: info.pengembang.peran || 'Pengembang',
+      value: info.pengembang.nama
+    });
+  }
+  if (info.pembimbing?.nama) {
+    metaRows.push({
+      label: info.pembimbing.peran || 'Dosen Pembimbing',
+      value: info.pembimbing.nama
+    });
+  }
+  if (instNama) {
+    metaRows.push({
+      label: 'Institusi',
+      value: instSingkatan ? `${instNama} (${instSingkatan})` : instNama
+    });
+  }
+
+  const metaHtml = metaRows.length ? `
+    <dl class="about-meta-list">
+      ${metaRows.map(r => `
+        <div class="about-meta-row">
+          <dt>${escapeHtml(r.label)}</dt>
+          <dd>${escapeHtml(r.value)}</dd>
+        </div>
+      `).join('')}
+    </dl>
+  ` : '';
+
+  // 4. Kontak Bug
+  const email = (info.kontakBug?.email || '').trim();
+  let contactHtml = '';
+  if (email) {
+    const subject = `Laporan bug Virtual Lab IPL${versi ? ` v${versi}` : ''}`;
+    const mailtoHref = `mailto:${email}?subject=${encodeURIComponent(subject)}`;
+    contactHtml = `
+      <div class="about-section about-contact">
+        <h4 class="about-section-title">Kontak</h4>
+        <p class="about-contact-text">
+          Menemukan bug atau punya saran?
+          <a class="about-link" href="${escapeHtml(mailtoHref)}">
+            <i class="bi bi-envelope" aria-hidden="true"></i> ${escapeHtml(email)}
+          </a>
+        </p>
+      </div>
+    `;
+  }
+
+  // 5. Kredit Aset
+  const creditItems = Array.isArray(info.kredit) ? info.kredit.filter(c => c && (c.jenis || c.judul)) : [];
+  let creditsHtml = '';
+  if (creditItems.length) {
+    creditsHtml = `
+      <div class="about-section about-credits">
+        <h4 class="about-section-title">Kredit</h4>
+        <ul class="about-credit-list">
+          ${creditItems.map(c => {
+            const jenis = (c.jenis || '').trim();
+            const judul = (c.judul || '').trim();
+            const artis = (c.artis || '').trim();
+            const lisensi = (c.lisensi || '').trim();
+            const url = (c.url || '').trim();
+
+            let labelText = '';
+            if (judul && artis) {
+              labelText = `${jenis ? `${jenis}: ` : ''}${judul} — ${artis}`;
+            } else if (judul) {
+              labelText = `${jenis ? `${jenis}: ` : ''}${judul}${lisensi ? ` (${lisensi})` : ''}`;
+            } else {
+              labelText = jenis;
+            }
+
+            const linkHtml = url
+              ? `<a class="about-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">Lihat sumber <i class="bi bi-box-arrow-up-right" aria-hidden="true"></i></a>`
+              : '';
+
+            return `
+              <li class="about-credit-item">
+                <span>${escapeHtml(labelText)}</span>
+                ${linkHtml}
+              </li>
+            `;
+          }).join('')}
+        </ul>
+      </div>
+    `;
+  }
+
+  // 6. Catatan Data
+  const catatanData = (info.catatanData || '').trim();
+  const dataNoteHtml = catatanData ? `
+    <div class="about-data-note">
+      <i class="bi bi-shield-check" aria-hidden="true"></i>
+      <span>${escapeHtml(catatanData)}</span>
+    </div>
+  ` : '';
+
+  return `
+    <div class="about-dialog">
+      ${headerHtml}
+      ${versionHtml}
+      ${metaHtml}
+      ${contactHtml}
+      ${creditsHtml}
+      ${dataNoteHtml}
+    </div>
+  `;
+}
+
+async function openDeveloperInfoDialog() {
+  const dialogPromise = showAppDialog({
+    variant: 'info',
+    title: APP_INFO.nama || 'Informasi Aplikasi',
+    noteHTML: buildAboutDialogHTML(APP_INFO),
+    confirmText: 'Tutup'
+  });
+
+  const overlay = document.getElementById('app-dialog-overlay');
+  if (overlay) {
+    overlay.setAttribute('role', 'dialog');
+    overlay.classList.add('about-overlay');
+    const hiddenTitle = overlay.querySelector('.vr-header #app-dialog-title');
+    if (hiddenTitle) hiddenTitle.removeAttribute('id');
+    const aboutTitle = overlay.querySelector('.about-title');
+    if (aboutTitle) aboutTitle.id = 'app-dialog-title';
+
+    const logoImg = overlay.querySelector('.about-logo');
+    if (logoImg) {
+      logoImg.addEventListener('error', () => {
+        logoImg.hidden = true;
+        const wrap = logoImg.closest('.about-logo-wrap');
+        if (wrap) wrap.classList.add('is-fallback');
+        const fb = wrap?.querySelector('.about-logo-fallback');
+        if (fb) fb.hidden = false;
+      });
+    }
+  }
+
+  await dialogPromise;
 }

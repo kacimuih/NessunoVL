@@ -587,7 +587,7 @@ export function getComponentRealisticSVG(type, compState = {}, uniqueId = 'defau
            width="${width}" 
            height="${height}" 
            preserveAspectRatio="xMidYMid meet" 
-           loading="lazy"
+           loading="eager"
            onerror="this.style.display='none'; const fb=document.getElementById('${fallbackId}'); if(fb) fb.style.display='block';"/>
 
     <!-- Special Status Overlay: TRIP indicator for MCBs -->
@@ -605,6 +605,14 @@ export function getComponentRealisticSVG(type, compState = {}, uniqueId = 'defau
         <rect width="${width}" height="${height}" rx="6" fill="rgba(239, 68, 68, 0.35)" stroke="#ef4444" stroke-width="2.5" stroke-dasharray="4,2"/>
         <rect x="${width / 2 - 24}" y="${height / 2 - 9}" width="48" height="18" rx="3" fill="#dc2626"/>
         <text x="${width / 2}" y="${height / 2 + 3}" fill="#ffffff" font-size="9" font-weight="bold" text-anchor="middle" letter-spacing="0.5">PUTUS</text>
+      </g>
+    ` : ''}
+
+    <!-- Special Status Overlay: Active Indicator for Socket (220V ON) -->
+    ${type === 'Socket' && compState.on ? `
+      <g class="socket-active-overlay" pointer-events="none">
+        <circle cx="40" cy="18" r="4.5" fill="#10b981" stroke="#ffffff" stroke-width="1" filter="drop-shadow(0 0 4px #10b981)"/>
+        <text x="40" y="30" fill="#10b981" font-size="6.5" font-weight="bold" text-anchor="middle" filter="drop-shadow(0 1px 2px rgba(0,0,0,0.8))">220V</text>
       </g>
     ` : ''}
 

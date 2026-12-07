@@ -4,11 +4,22 @@ import { jobsheetData } from '../data/jobsheetData.js';
 import { updateState, state, navigate, saveProgress, undo, redo, pushHistory, store, initPowerSource } from '../main.js';
 import { validateJobsheet } from '../utils/jobsheetValidator.js';
 import { detectAllErrors, diagnoseCircuit } from '../utils/circuitEvaluator.js';
-import { playBeep, playSuccess, playError, playWarning, playShortCircuit, playUIClick } from '../utils/audioFeedback.js';
-import { showConfirmDialog } from '../utils/appDialog.js';
-import { renderLabCanvas, getAvailablePaletteItems, applyViewportTransform, fitToView } from './LabCanvas.js';
+import { playBeep, playSuccess, playError, playWarning, playShortCircuit, playUIClick, playUnlock } from '../utils/audioFeedback.js';
+import { showConfirmDialog, showToast } from '../utils/appDialog.js';
+import {
+  isJobsheetUnlocked,
+  checkAndNotifyNewUnlocks,
+  markLockedSeen,
+  shouldPlayUnlockAnim,
+  markUnlockAnimDone
+} from '../utils/progress.js';
+import { getLockOverlayHTML, runUnlockAnimations } from './lockVisuals.js';
+import { renderLabCanvasWhenReady, getAvailablePaletteItems, applyViewportTransform, fitToView } from './LabCanvas.js';
 import { getPaletteThumbnail } from '../data/realisticAssets.js';
 import { renderWorkingDrawing, renderWorkingDrawingLegend, initWorkingDrawingEvents } from './WorkingDrawing.js';
+import { createElectricDeco } from './ElectricDeco.js';
+import { autoStartTour, getHelpButtonHTML } from './TourGuide.js';
+import { getSilhouette } from './cardSilhouettes.js';
 
 
 // Session memory for active tab per jobsheet
@@ -64,7 +75,7 @@ export function renderJobsheetView() {
     <!-- Top Workspace Navbar -->
     <nav class="navbar">
       <div class="nav-brand">
-        <button class="btn-nav-back" id="btn-back-to-list" title="${isFreeMode ? 'Kembali ke Beranda' : 'Kembali ke Daftar Latihan'}" aria-label="Kembali">
+        <button class="btn-nav-back" id="btn-back-to-list" ${!isFreeMode ? 'data-tour="jobsheet-back"' : ''} title="${isFreeMode ? 'Kembali ke Beranda' : 'Kembali ke Daftar Latihan'}" aria-label="Kembali">
           <i class="bi bi-arrow-left"></i><span class="btn-back-text"> ${isFreeMode ? 'Home' : 'Daftar Latihan'}</span>
         </button>
         ${!isFreeMode ? `
@@ -81,14 +92,14 @@ export function renderJobsheetView() {
       
       <div class="nav-actions">
         <!-- Undo/Redo & Canvas Actions -->
-        <button class="btn-toolbar" id="btn-undo" title="Undo (Ctrl+Z)" aria-label="Undo"><span class="btn-icon"><i class="bi bi-arrow-counterclockwise"></i></span><span class="btn-text"> Undo</span></button>
+        <button class="btn-toolbar" id="btn-undo" ${isFreeMode ? 'data-tour="free-actions"' : ''} title="Undo (Ctrl+Z)" aria-label="Undo"><span class="btn-icon"><i class="bi bi-arrow-counterclockwise"></i></span><span class="btn-text"> Undo</span></button>
         <button class="btn-toolbar" id="btn-redo" title="Redo (Ctrl+Y)" aria-label="Redo"><span class="btn-icon"><i class="bi bi-arrow-clockwise"></i></span><span class="btn-text"> Redo</span></button>
         <button class="btn-toolbar" id="btn-clear" style="color: var(--color-error);" title="Reset Sirkuit" aria-label="Reset Sirkuit"><span class="btn-icon"><i class="bi bi-trash3"></i></span><span class="btn-text"> Reset</span></button>
         
         <div class="nav-divider" style="width: 1px; height: 24px; background: var(--border-color); margin: 0 2px;"></div>
         
         <!-- View Mode Segmented Control: Schematic vs Realistic -->
-        <div class="view-mode-toggle">
+        <div class="view-mode-toggle" ${isFreeMode ? 'data-tour="free-modes"' : ''}>
           <button class="btn-view-mode ${state.canvas.viewMode !== 'realistic' ? 'active' : ''}" id="btn-view-schematic" title="Mode Simbol Wiring Diagram" aria-label="Mode Simbol Wiring Diagram">
             <i class="bi bi-diagram-3"></i><span class="btn-mode-text"> Wiring</span>
           </button>
@@ -102,6 +113,7 @@ export function renderJobsheetView() {
         <!-- Simulation Toggle Switch -->
         <button class="btn-toolbar ${state.canvas.isSimulating ? 'btn-stop active' : 'btn-primary-action'}" 
                 id="btn-toggle-sim" 
+                ${isFreeMode ? 'data-tour="free-simulate"' : ''}
                 style="font-weight: 700;"
                 title="${state.canvas.isSimulating ? 'Stop Simulasi' : (isBlocked ? 'Simulasikan (ada kesalahan terdeteksi)' : 'Simulasikan')}"
                 aria-label="${state.canvas.isSimulating ? 'Hentikan simulasi' : 'Simulasikan'}">
@@ -110,7 +122,7 @@ export function renderJobsheetView() {
 
 
         ${!isFreeMode ? `
-          <button class="btn-toolbar btn-accent-outline" id="btn-validate" style="font-weight:700;" title="Pengecekan Rangkaian" aria-label="Pengecekan Rangkaian">
+          <button class="btn-toolbar btn-accent-outline" id="btn-validate" data-tour="jobsheet-check" style="font-weight:700;" title="Pengecekan Rangkaian" aria-label="Pengecekan Rangkaian">
             <span class="btn-icon"><i class="bi bi-check-circle-fill"></i></span><span class="btn-text"> Pengecekan Rangkaian</span>
           </button>
         ` : `
@@ -118,6 +130,7 @@ export function renderJobsheetView() {
             <span class="btn-icon"><i class="bi bi-search"></i></span><span class="btn-text"> Cek Kesalahan</span>
           </button>
         `}
+        ${getHelpButtonHTML(isFreeMode ? 'canvas_free' : 'jobsheet')}
       </div>
     </nav>
 
@@ -140,7 +153,7 @@ export function renderJobsheetView() {
       
       <!-- Left instruction panel (Hidden in Free Mode) -->
       ${!isFreeMode ? `
-        <aside class="jobsheet-instruction-panel" id="panel-instr" style="border-right: 1px solid var(--border-color); background-color: var(--bg-secondary);">
+        <aside class="jobsheet-instruction-panel" id="panel-instr" data-tour="jobsheet-instr" style="border-right: 1px solid var(--border-color); background-color: var(--bg-secondary);">
           <div style="display:flex; justify-content: space-between; align-items:center;">
             <h3>Instruksi Praktik</h3>
             <span class="jobsheet-badge ${progress === 'done' ? 'done' : 'todo'}">
@@ -218,11 +231,11 @@ export function renderJobsheetView() {
       ` : ''}
 
       <!-- Right Area: Component Palette + Canvas -->
-      <main class="lab-container" id="panel-canvas">
+      <main class="lab-container" id="panel-canvas" ${!isFreeMode ? 'data-tour="jobsheet-canvas"' : ''}>
         <div class="lab-workspace">
           
           <!-- Palette Sidebar -->
-          <aside class="palette-panel" id="palette-drawer">
+          <aside class="palette-panel" id="palette-drawer" ${isFreeMode ? 'data-tour="free-palette"' : ''}>
             <div class="palette-header">Palet Komponen</div>
             <div class="palette-items">
               ${getAvailablePaletteItems(state.activeJobsheetId).map(item => {
@@ -276,7 +289,7 @@ export function renderJobsheetView() {
           <div id="sim-blocked-banner" class="sim-blocked-banner" style="display:none;"></div>
 
           <!-- Main Canvas Area -->
-          <div class="canvas-wrapper" id="canvas-container">
+          <div class="canvas-wrapper" id="canvas-container" ${isFreeMode ? 'data-tour="free-canvas"' : ''}>
             <!-- Lab Canvas will render here dynamically -->
           </div>
 
@@ -304,8 +317,8 @@ export function renderJobsheetView() {
   container.innerHTML = html;
   document.body.classList.toggle('canvas-active', isFreeMode || isInstructionCollapsed);
 
-  // Render SVG Lab Canvas inside its wrapper
-  renderLabCanvas(document.getElementById('canvas-container'));
+  // Render SVG Lab Canvas inside its wrapper (tunggu font siap maks 1.5s di render pertama)
+  renderLabCanvasWhenReady(document.getElementById('canvas-container'));
 
   // Attach Event Listeners
   document.getElementById('btn-back-to-list').addEventListener('click', () => {
@@ -878,6 +891,7 @@ export function renderJobsheetView() {
         state.jobsheetProgress[state.activeJobsheetId] = 'done';
         saveProgress();
         hideSimulationBlockedBanner();
+        checkAndNotifyNewUnlocks((msg) => showToast(msg, 3400));
       } else {
         if (isShortCircuit) {
           playShortCircuit();
@@ -1028,6 +1042,9 @@ export function renderJobsheetView() {
       btnToggleWireMode.classList.toggle('active', isOrtho);
     });
   }
+
+  // Tur otomatis workspace Latihan / Merakit Bebas
+  autoStartTour(isFreeMode ? 'canvas_free' : 'jobsheet');
 }
 
 // Render the grid selection view for structured jobsheets
@@ -1043,29 +1060,55 @@ function renderJobsheetSelectionList(container) {
       </div>
       <div class="nav-actions">
         <span class="nav-meta">Latihan Terstruktur</span>
+        ${getHelpButtonHTML('jobsheet_list')}
       </div>
     </nav>
 
-    <div class="home-container jobsheet-selection-page">
+    <div class="home-container jobsheet-selection-page has-deco">
+      ${createElectricDeco('practice')}
       <header style="text-align: center; margin-bottom: 20px;">
         <h2 style="font-size: 1.8rem; font-weight:800; margin-bottom: 6px;">Evaluasi Praktikum Kelistrikan</h2>
         <p style="color:var(--text-secondary); font-size:0.95rem;">Selesaikan 8 Jobsheet berikut secara berurutan untuk melatih kompetensi penerangan listrik Anda.</p>
+        <div id="lock-live-region" class="lock-sr-only" aria-live="polite"></div>
       </header>
 
-      <div class="home-grid" style="grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr));">
+      <div class="home-grid" data-tour="jobsheet-list-grid" style="grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr));">
   `;
 
+  const jsAnimItems = [];
   jobsheetData.forEach((js, index) => {
     const status = state.jobsheetProgress[js.id] || 'todo';
     const isDone = status === 'done';
+    const unlocked = isJobsheetUnlocked(js.id);
+    const locked = !unlocked;
+    let unlocking = false;
+
+    if (locked) {
+      markLockedSeen(js.id);
+    } else if (shouldPlayUnlockAnim(js.id, true)) {
+      unlocking = true;
+      const normalBadge = `<span class="jobsheet-badge ${isDone ? 'done' : 'todo'}">${isDone ? '<i class="bi bi-check-lg"></i> LULUS' : 'BELUM'}</span>`;
+      jsAnimItems.push({
+        id: js.id,
+        cardSelector: `#card-${js.id}`,
+        label: `Jobsheet ${index + 1}`,
+        restoreBadgeHTML: normalBadge
+      });
+    }
+
+    const cardClass = locked ? 'lock-card' : (unlocking ? 'lock-unlocking' : '');
     
     html += `
-      <div class="menu-card" id="card-${js.id}" style="padding: 20px; min-height: 200px;">
+      <div class="menu-card ${cardClass}" id="card-${js.id}" ${locked ? 'aria-disabled="true"' : ''} style="padding: 20px; min-height: 200px;">
+        ${getSilhouette(js.id)}
+        ${(locked || unlocking) ? getLockOverlayHTML({ size: 'mini', unlocking }) : ''}
         <div style="display:flex; justify-content:space-between; align-items:center; width:100%; margin-bottom: 8px;">
           <span class="jobsheet-module-badge">MODUL ${index + 1}</span>
-          <span class="jobsheet-badge ${isDone ? 'done' : 'todo'}">
-            ${isDone ? '<i class="bi bi-check-lg"></i> LULUS' : 'BELUM'}
-          </span>
+          ${locked
+            ? `<span class="jobsheet-badge lock-pill"><i class="bi bi-lock-fill"></i> TERKUNCI</span>`
+            : (unlocking
+                ? `<span class="jobsheet-badge lock-badge--unlocked"><i class="bi bi-unlock-fill"></i> TERBUKA!</span>`
+                : `<span class="jobsheet-badge ${isDone ? 'done' : 'todo'}">${isDone ? '<i class="bi bi-check-lg"></i> LULUS' : 'BELUM'}</span>`)}
         </div>
         
         <div class="menu-card-content" style="margin-bottom: 16px;">
@@ -1073,11 +1116,12 @@ function renderJobsheetSelectionList(container) {
           <p style="font-size: 0.8rem; height: 60px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;">
             ${js.competency}
           </p>
+          ${locked ? `<p class="lock-req"><i class="bi bi-lock-fill" aria-hidden="true"></i> Selesaikan Jobsheet ${index} dulu</p>` : ''}
         </div>
 
         <button class="btn-card" style="font-size:0.8rem;">
-          <span>Mulai Merangkai</span>
-          <span><i class="bi bi-arrow-right"></i></span>
+          <span>${locked ? '<i class="bi bi-lock-fill"></i> Terkunci' : 'Mulai Merangkai'}</span>
+          <span><i class="bi ${locked ? 'bi-shield-lock' : 'bi-arrow-right'}"></i></span>
         </button>
       </div>
     `;
@@ -1098,10 +1142,26 @@ function renderJobsheetSelectionList(container) {
   });
 
   jobsheetData.forEach(js => {
-    document.getElementById(`card-${js.id}`).addEventListener('click', () => {
+    const cardEl = document.getElementById(`card-${js.id}`);
+    cardEl.addEventListener('click', () => {
+      if (cardEl.classList.contains('lock-card')) {
+        cardEl.classList.remove('lock-shake');
+        void cardEl.offsetWidth;
+        cardEl.classList.add('lock-shake');
+        navigate('jobsheet', { jobsheetId: js.id });
+        return;
+      }
       playUIClick();
       state.lastOpenedItemId = js.id;
       navigate('jobsheet', { jobsheetId: js.id });
     });
+  });
+
+  // Tur otomatis daftar Jobsheet
+  autoStartTour('jobsheet_list');
+
+  runUnlockAnimations(container, jsAnimItems, {
+    onMarkDone: (id) => markUnlockAnimDone(id),
+    playSound: playUnlock
   });
 }
