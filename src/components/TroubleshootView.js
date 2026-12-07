@@ -9,6 +9,7 @@ import { playBeep, playSuccess, playError, playWarning, playUIClick } from '../u
 import { showConfirmDialog, showToast } from '../utils/appDialog.js';
 import { checkAndNotifyNewUnlocks } from '../utils/progress.js';
 import { renderLabCanvasWhenReady, getAvailablePaletteItems, applyViewportTransform, fitToView } from './LabCanvas.js';
+import { initMobilePaletteDrawer } from './JobsheetView.js';
 import { getPaletteThumbnail } from '../data/realisticAssets.js';
 import { createElectricDeco } from './ElectricDeco.js';
 import { autoStartTour, getHelpButtonHTML } from './TourGuide.js';
@@ -295,7 +296,12 @@ export function renderTroubleshootView() {
           
           <!-- Palette Sidebar -->
           <aside class="palette-panel" id="palette-drawer">
-            <div class="palette-header">Palet Komponen</div>
+            <div class="palette-header">
+              <span>Palet Komponen</span>
+              <button type="button" id="btn-close-palette" class="palette-close-btn" aria-label="Tutup Palet Komponen" title="Tutup Palet Komponen">
+                <i class="bi bi-x-lg"></i>
+              </button>
+            </div>
             <div class="palette-items">
               ${getAvailablePaletteItems(null).map(item => {
                 const thumb = getPaletteThumbnail(item.type);
@@ -329,7 +335,7 @@ export function renderTroubleshootView() {
           </aside>
 
           <!-- Drawer Toggle for Mobile Viewports -->
-          <button id="btn-toggle-palette" class="drawer-toggle" title="Palet Komponen" aria-label="Palet Komponen">
+          <button type="button" id="btn-toggle-palette" class="drawer-toggle" title="Buka Palet Komponen" aria-label="Buka Palet Komponen" aria-expanded="false" aria-controls="palette-drawer">
             <i class="bi bi-plus-lg"></i>
           </button>
 
@@ -558,14 +564,7 @@ export function renderTroubleshootView() {
   });
 
   // Mobile Palette Slide-Out Drawer Toggle
-  const btnTogglePalette = document.getElementById('btn-toggle-palette');
-  const paletteDrawer = document.getElementById('palette-drawer');
-  if (btnTogglePalette && paletteDrawer) {
-    btnTogglePalette.addEventListener('click', () => {
-      paletteDrawer.classList.toggle('open');
-      btnTogglePalette.innerHTML = paletteDrawer.classList.contains('open') ? '<i class="bi bi-x-lg"></i>' : '<i class="bi bi-plus-lg"></i>';
-    });
-  }
+  initMobilePaletteDrawer();
 
   // Zoom & Grid & Snap bindings
   const btnZoomIn = document.getElementById('btn-zoom-in');

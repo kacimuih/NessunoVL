@@ -10801,3 +10801,59 @@ body.theme-light .home-menu-grid.home-tour-preview > .menu-card.lock-card,
     display: none;
   }
 }
+
+/* ===== Laci Palet Komponen Mobile (<= 768px): dapat ditutup via X, luar panel, pilih item, & Esc ===== */
+.palette-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.palette-close-btn {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .drawer-toggle {
+    z-index: 1000;
+    transition: left var(--transition-normal), background-color var(--transition-fast);
+  }
+  .palette-panel.open ~ .drawer-toggle {
+    left: calc(min(240px, 80vw) - 54px);
+  }
+  .palette-items {
+    padding-bottom: 64px;
+  }
+  .palette-panel > div:last-child {
+    padding-right: 60px !important;
+  }
+  .palette-close-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-color);
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+    font-size: 0.9rem;
+    padding: 0;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .palette-close-btn:hover {
+    border-color: var(--accent-color);
+    color: var(--accent-color);
+  }
+  .palette-panel:not(.open) {
+    visibility: hidden;
+    pointer-events: none;
+    transition: transform var(--transition-normal), visibility 0s linear 0.25s;
+  }
+  .palette-panel.open {
+    visibility: visible;
+    pointer-events: auto;
+    transition: transform var(--transition-normal), visibility 0s linear 0s;
+  }
+}

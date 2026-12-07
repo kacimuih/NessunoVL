@@ -236,7 +236,12 @@ export function renderJobsheetView() {
           
           <!-- Palette Sidebar -->
           <aside class="palette-panel" id="palette-drawer" ${isFreeMode ? 'data-tour="free-palette"' : ''}>
-            <div class="palette-header">Palet Komponen</div>
+            <div class="palette-header">
+              <span>Palet Komponen</span>
+              <button type="button" id="btn-close-palette" class="palette-close-btn" aria-label="Tutup Palet Komponen" title="Tutup Palet Komponen">
+                <i class="bi bi-x-lg"></i>
+              </button>
+            </div>
             <div class="palette-items">
               ${getAvailablePaletteItems(state.activeJobsheetId).map(item => {
                 const thumb = getPaletteThumbnail(item.type);
@@ -271,7 +276,7 @@ export function renderJobsheetView() {
           </aside>
 
           <!-- Drawer Toggle for Mobile Viewports -->
-          <button id="btn-toggle-palette" class="drawer-toggle" title="Palet Komponen" aria-label="Palet Komponen">
+          <button type="button" id="btn-toggle-palette" class="drawer-toggle" title="Buka Palet Komponen" aria-label="Buka Palet Komponen" aria-expanded="false" aria-controls="palette-drawer">
             <i class="bi bi-plus-lg"></i>
           </button>
 
@@ -986,13 +991,7 @@ export function renderJobsheetView() {
 
 
   // Mobile Palette Slide-Out Drawer Toggle
-  const btnTogglePalette = document.getElementById('btn-toggle-palette');
-  const paletteDrawer = document.getElementById('palette-drawer');
-  btnTogglePalette.addEventListener('click', () => {
-    playUIClick();
-    paletteDrawer.classList.toggle('open');
-    btnTogglePalette.innerHTML = paletteDrawer.classList.contains('open') ? '<i class="bi bi-x-lg"></i>' : '<i class="bi bi-plus-lg"></i>';
-  });
+  initMobilePaletteDrawer();
 
   // Zoom & Grid & Snap bindings
   document.getElementById('btn-zoom-in').addEventListener('click', () => {
@@ -1164,4 +1163,144 @@ function renderJobsheetSelectionList(container) {
     onMarkDone: (id) => markUnlockAnimDone(id),
     playSound: playUnlock
   });
+}
+
+let _paletteDrawerAbort = null;
+
+/**
+ * Mengatur status buka/tutup laci palet komponen di layar mobile (<= 768 px).
+ * Dipakai bersama oleh JobsheetView, Merakit Bebas, dan TroubleshootView.
+ * @param {boolean} open
+ */
+export function setPaletteOpen(open) {
+  const paletteDrawer = document.getElementById('palette-drawer');
+  const btnTogglePalette = document.getElementById('btn-toggle-palette');
+  if (!paletteDrawer || !btnTogglePalette) {
+    document.body.classList.remove('palette-open');
+    return;
+  }
+
+  const isMobile = typeof window !== 'undefined' && window.innerWidth <= 768;
+  const shouldOpen = Boolean(open) && isMobile;
+
+  paletteDrawer.classList.toggle('open', shouldOpen);
+  document.body.classList.toggle('palette-open', shouldOpen);
+  btnTogglePalette.innerHTML = shouldOpen ? '<i class="bi bi-x-lg"></i>' : '<i class="bi bi-plus-lg"></i>';
+  btnTogglePalette.setAttribute('aria-expanded', String(shouldOpen));
+  const label = shouldOpen ? 'Tutup Palet Komponen' : 'Buka Palet Komponen';
+  btnTogglePalette.setAttribute('aria-label', label);
+  btnTogglePalette.setAttribute('title', label);
+
+  if (isMobile) {
+    if (shouldOpen) {
+      paletteDrawer.removeAttribute('inert');
+    } else {
+      paletteDrawer.setAttribute('inert', '');
+    }
+  } else {
+    paletteDrawer.removeAttribute('inert');
+  }
+}
+
+/**
+ * Mengikat seluruh kontrol buka/tutup laci palet mobile (tombol +/x, tombol tutup header,
+ * ketuk luar panel, pilih item tap-to-place, Escape, dan resize) dengan pembersihan listener otomatis.
+ */
+export function initMobilePaletteDrawer() {
+  if (_paletteDrawerAbort) {
+    _paletteDrawerAbort.abort();
+    _paletteDrawerAbort = null;
+  }
+
+  const btnTogglePalette = document.getElementById('btn-toggle-palette');
+  const btnClosePalette = document.getElementById('btn-close-palette');
+  const paletteDrawer = document.getElementById('palette-drawer');
+
+  // Selalu mulai dalam kondisi tertutup dan bersih
+  setPaletteOpen(false);
+  if (!btnTogglePalette || !paletteDrawer) return;
+
+  const controller = new AbortController();
+  const { signal } = controller;
+  _paletteDrawerAbort = controller;
+
+  btnTogglePalette.addEventListener('click', (e) => {
+    e.stopPropagation();
+    playUIClick();
+    setPaletteOpen(!paletteDrawer.classList.contains('open'));
+  }, { signal });
+
+  if (btnClosePalette) {
+    btnClosePalette.addEventListener('click', (e) => {
+      e.stopPropagation();
+      playUIClick();
+      setPaletteOpen(false);
+    }, { signal });
+  }
+
+  // Tutup otomatis setelah memilih komponen (capture agar jalan meski item memanggil stopPropagation)
+  paletteDrawer.addEventListener('click', (e) => {
+    if (!paletteDrawer.isConnected || window.innerWidth > 768) return;
+    const item = e.target.closest?.('.palette-item');
+    if (item && paletteDrawer.classList.contains('open')) {
+      queueMicrotask(() => {
+        if (paletteDrawer.isConnected) setPaletteOpen(false);
+      });
+    }
+  }, { capture: true, signal });
+
+  // Ketuk area luar panel saat terbuka menutup palet tanpa memicu penempatan/pan di kanvas
+  let blockTrailingClick = false;
+  const handleOutsidePress = (e) => {
+    if (!paletteDrawer.isConnected) {
+      document.body.classList.remove('palette-open');
+      controller.abort();
+      return;
+    }
+    if (window.innerWidth > 768 || !paletteDrawer.classList.contains('open')) return;
+    const target = e.target;
+    if (paletteDrawer.contains(target) || btnTogglePalette.contains(target)) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+    if (typeof e.stopImmediatePropagation === 'function') {
+      e.stopImmediatePropagation();
+    }
+    blockTrailingClick = true;
+    setTimeout(() => { blockTrailingClick = false; }, 350);
+    setPaletteOpen(false);
+  };
+
+  document.addEventListener('touchstart', handleOutsidePress, { capture: true, passive: false, signal });
+  document.addEventListener('mousedown', handleOutsidePress, { capture: true, signal });
+  document.addEventListener('click', (e) => {
+    if (!blockTrailingClick) return;
+    if (!paletteDrawer.contains(e.target) && !btnTogglePalette.contains(e.target)) {
+      e.preventDefault();
+      e.stopPropagation();
+      blockTrailingClick = false;
+    }
+  }, { capture: true, signal });
+
+  window.addEventListener('keydown', (e) => {
+    if (!paletteDrawer.isConnected) {
+      document.body.classList.remove('palette-open');
+      controller.abort();
+      return;
+    }
+    if (e.key === 'Escape' && window.innerWidth <= 768 && paletteDrawer.classList.contains('open')) {
+      e.preventDefault();
+      setPaletteOpen(false);
+      btnTogglePalette.focus();
+    }
+  }, { signal });
+
+  window.addEventListener('resize', () => {
+    if (!paletteDrawer.isConnected) {
+      document.body.classList.remove('palette-open');
+      controller.abort();
+      return;
+    }
+    setPaletteOpen(paletteDrawer.classList.contains('open'));
+  }, { signal });
 }
