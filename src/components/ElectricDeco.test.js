@@ -1,7 +1,7 @@
 // src/components/ElectricDeco.test.js
 // Automated validation suite for all procedural decorative layouts in ElectricDeco.js
 import assert from 'node:assert/strict';
-import { __LAYOUTS_FOR_TEST, validateLayout } from './ElectricDeco.js';
+import { __LAYOUTS_FOR_TEST, validateLayout, termEnd } from './ElectricDeco.js';
 
 console.log('🧪 Menjalankan pengujian tata letak ElectricDeco (20 layout)...');
 
@@ -55,6 +55,46 @@ assert.ok(
   'Layout home-2 harus diganti menjadi home-2: Left Circuit Loop'
 );
 console.log('  ✅ Verifikasi khusus Beranda: 4 layout & bebas kabel horizontal panjang (>450px) pada y < 200');
+
+// Verifikasi setiap komponen Socket pada seluruh layout terhubung ke kabel grounding (PE) hingga tepi layar
+let socketLayoutCount = 0;
+const isScreenEdge = (pt) => (
+  Math.abs(pt[0] - 0) <= 0.5 ||
+  Math.abs(pt[0] - 1280) <= 0.5 ||
+  Math.abs(pt[1] - 0) <= 0.5 ||
+  Math.abs(pt[1] - 720) <= 0.5
+);
+for (const layoutFns of Object.values(__LAYOUTS_FOR_TEST)) {
+  layoutFns.forEach(fn => {
+    const layout = fn();
+    const socketComps = (layout.components || []).filter(svg => svg.includes('M18 40 A22 22 0 0 1 62 40'));
+    socketComps.forEach(svg => {
+      socketLayoutCount++;
+      const m = svg.match(/transform="translate\(([^,]+),([^)]+)\)\s*scale\(([^)]+)\)"/);
+      assert.ok(m, `Komponen Socket pada ${layout.name} harus memiliki transform translate/scale yang terbaca`);
+      const x = parseFloat(m[1]);
+      const y = parseFloat(m[2]);
+      const sc = parseFloat(m[3]);
+      const expectedPe = termEnd('Socket', x, y, sc, 'pe');
+
+      const matchingWires = (layout.wires || []).filter(w => {
+        const start = w.pts && w.pts[0];
+        return start && Math.hypot(start[0] - expectedPe.p[0], start[1] - expectedPe.p[1]) <= 0.5;
+      });
+      assert.equal(
+        matchingWires.length,
+        1,
+        `Socket pada ${layout.name} harus memiliki tepat 1 kabel yang berawal di pin PE ${JSON.stringify(expectedPe.p)}`
+      );
+      const peWire = matchingWires[0];
+      const endPt = peWire.pts[peWire.pts.length - 1];
+      assert.ok(isScreenEdge(endPt), `Kabel PE pada ${layout.name} harus berakhir di tepi layar (${JSON.stringify(endPt)})`);
+      assert.equal(peWire.flow, false, `Kabel PE pada ${layout.name} tidak boleh memiliki animasi aliran arus (flow: false)`);
+    });
+  });
+}
+assert.equal(socketLayoutCount, 7, 'Semua 7 layout yang menempatkan Socket wajib terverifikasi grounding PE');
+console.log(`  ✅ Verifikasi grounding PE stopkontak: ${socketLayoutCount} Socket di seluruh layout terhubung ke tepi layar (flow: false)`);
 
 console.log('\n------------------------------------------------------------');
 console.log(`Semua ${layoutCount} tata letak berhasil diuji.`);

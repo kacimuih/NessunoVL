@@ -10219,7 +10219,7 @@ body.theme-light .lock-pin-error,
 }
 
 .home-menu-grid > .menu-card > .lock-overlay,
-.home-grid:not(.home-menu-grid) > .menu-card > .lock-overlay,
+.home-grid:not(.home-menu-grid) > .menu-card > .lock-overlay.lock-overlay,
 .lock-overlay {
   --lock-steel-light: #e2e8f0;
   --lock-steel-mid: #64748b;
@@ -10257,11 +10257,11 @@ body.theme-light .lock-overlay,
   inset: 0;
   width: 100%;
   height: 100%;
-  opacity: 0.52;
+  opacity: 0.8;
 }
 body.theme-light .lock-chains-svg,
 [data-theme="light"] .lock-chains-svg {
-  opacity: 0.58;
+  opacity: 0.8;
 }
 
 .lock-padlock-wrap {
@@ -10377,7 +10377,7 @@ body.theme-light .lock-badge--unlocked,
 .lock-overlay.is-unlocking .lock-link {
   transform-box: fill-box;
   transform-origin: center;
-  animation: lockLinkDrop 0.62s calc(0.32s + var(--link-idx, 0) * 65ms) ease-in forwards;
+  animation: lockLinkDrop 0.62s calc(0.32s + var(--link-t, 0) * 320ms) ease-in forwards;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -10466,7 +10466,7 @@ body.theme-light .home-menu-grid.home-tour-preview > .menu-card.lock-card,
 .menu-card.lock-card.lock-locking .lock-link {
   transform-box: fill-box;
   transform-origin: center;
-  animation: lockLinkTighten 0.44s calc(var(--lock-install-delay, 0ms) + (6 - var(--link-idx, 0)) * 32ms) cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: lockLinkTighten 0.44s calc(var(--lock-install-delay, 0ms) + (1 - var(--link-t, 0)) * 220ms) cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 .menu-card.lock-card.lock-locking .lock-padlock {
   transform-box: fill-box;

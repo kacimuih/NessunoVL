@@ -800,10 +800,11 @@ const LAYOUTS = {
 
       const tSktIn = termEnd('Socket', ...skt, 'in');
       const tSktOut = termEnd('Socket', ...skt, 'out');
+      const tSktPe = termEnd('Socket', ...skt, 'pe');
       const tLampIn = termEnd('Lamp', ...lamp, 'in');
       const tLampOut = termEnd('Lamp', ...lamp, 'out');
 
-      const anchors = [tIn1, tIn2, tIn3, tOut1, tOut2, tOut3, tSktIn, tSktOut, tLampIn, tLampOut];
+      const anchors = [tIn1, tIn2, tIn3, tOut1, tOut2, tOut3, tSktIn, tSktOut, tSktPe, tLampIn, tLampOut];
       const boxes = [tIn1.box, tSktIn.box, tLampIn.box];
       const ctx = { boxes, existingSegments: [] };
 
@@ -818,6 +819,7 @@ const LAYOUTS = {
         { pts: connect(edgeEnd(1280, 60), tSktIn, { via: [[1235, 60], [1235, 440], [tSktIn.p[0], 440]] }, ctx), flow: true },
         { pts: connect(tSktOut, tLampIn, {}, ctx), flow: true },
         { pts: connect(tLampOut, edgeEnd(1280, 680), { lane: 1255, laneAxis: 'x' }, ctx), flow: 'n' },
+        { pts: connect(tSktPe, edgeEnd(tSktPe.p[0], 720), {}, ctx), flow: false },
       ];
 
       return {
@@ -1016,6 +1018,7 @@ const LAYOUTS = {
 
       const tSktIn = termEnd('Socket', ...skt, 'in');
       const tSktOut = termEnd('Socket', ...skt, 'out');
+      const tSktPe = termEnd('Socket', ...skt, 'pe');
       const tSwIn = termEnd('SwitchSingle', ...sw, 'in');
       const tSwOut = termEnd('SwitchSingle', ...sw, 'out');
       const tL1Bot = termEnd('Lamp', ...lamp1, 'bot');
@@ -1024,13 +1027,14 @@ const LAYOUTS = {
       const tL2In = termEnd('Lamp', ...lamp2, 'in');
       const tL2Out = termEnd('Lamp', ...lamp2, 'out');
 
-      const anchors = [tSktIn, tSktOut, tSwIn, tSwOut, tL1Bot, tL1Out, tL2Bot, tL2In, tL2Out];
+      const anchors = [tSktIn, tSktOut, tSktPe, tSwIn, tSwOut, tL1Bot, tL1Out, tL2Bot, tL2In, tL2Out];
       const boxes = [tSktIn.box, tSwIn.box, tL1Bot.box, tL2Bot.box];
       const ctx = { boxes, existingSegments: [] };
 
       const wires = [
         { pts: connect(edgeEnd(0, 60), tSktIn, { via: [[55, 60], [55, 385], [tSktIn.p[0], 385]] }, ctx), flow: true },
         { pts: connect(tSktOut, edgeEnd(tSktOut.p[0], 0), {}, ctx), flow: 'n' },
+        { pts: connect(tSktPe, edgeEnd(tSktPe.p[0], 720), {}, ctx), flow: false },
         { pts: connect(edgeEnd(1280, 670), tSwOut, {}, ctx), flow: true },
         { pts: connect(tSwIn, tL1Bot, { lane: 430, laneAxis: 'y' }, ctx), flow: true },
         { pts: connect(tL1Out, tL2In, {}, ctx), flow: true },
@@ -1062,10 +1066,11 @@ const LAYOUTS = {
       const tSwOut = termEnd('SwitchSingle', ...sw, 'out');
       const tSktIn = termEnd('Socket', ...skt, 'in');
       const tSktOut = termEnd('Socket', ...skt, 'out');
+      const tSktPe = termEnd('Socket', ...skt, 'pe');
       const tLampIn = termEnd('Lamp', ...lamp, 'in');
       const tLampOut = termEnd('Lamp', ...lamp, 'out');
 
-      const anchors = [tSwIn, tSwOut, tSktIn, tSktOut, tLampIn, tLampOut];
+      const anchors = [tSwIn, tSwOut, tSktIn, tSktOut, tSktPe, tLampIn, tLampOut];
       const boxes = [tSwIn.box, tSktIn.box, tLampIn.box];
       const ctx = { boxes, existingSegments: [] };
 
@@ -1075,6 +1080,7 @@ const LAYOUTS = {
         { pts: connect(edgeEnd(1280, 60), tSktIn, { via: [[1235, 60], [1235, 440], [tSktIn.p[0], 440]] }, ctx), flow: true },
         { pts: connect(tSktOut, tLampIn, {}, ctx), flow: true },
         { pts: connect(tLampOut, edgeEnd(1280, 680), { lane: 1255, laneAxis: 'x' }, ctx), flow: 'n' },
+        { pts: connect(tSktPe, edgeEnd(tSktPe.p[0], 720), {}, ctx), flow: false },
       ];
 
       return {
@@ -1364,18 +1370,20 @@ const LAYOUTS = {
 
       const tSktIn = termEnd('Socket', ...skt, 'in');
       const tSktOut = termEnd('Socket', ...skt, 'out');
+      const tSktPe = termEnd('Socket', ...skt, 'pe');
       const tMcbIn = termEnd('MCB_1P', ...mcb, 'in');
       const tMcbOut = termEnd('MCB_1P', ...mcb, 'out');
       const tLampIn = termEnd('Lamp', ...lamp, 'in');
       const tLampOut = termEnd('Lamp', ...lamp, 'out');
 
-      const anchors = [tSktIn, tSktOut, tMcbIn, tMcbOut, tLampIn, tLampOut];
+      const anchors = [tSktIn, tSktOut, tSktPe, tMcbIn, tMcbOut, tLampIn, tLampOut];
       const boxes = [tSktIn.box, tMcbIn.box, tLampIn.box];
       const ctx = { boxes, existingSegments: [] };
 
       const wires = [
         { pts: connect(edgeEnd(0, 60), tSktIn, { via: [[55, 60], [55, 385], [tSktIn.p[0], 385]] }, ctx), flow: true },
         { pts: connect(tSktOut, edgeEnd(tSktOut.p[0], 0), {}, ctx), flow: 'n' },
+        { pts: connect(tSktPe, edgeEnd(tSktPe.p[0], 720), {}, ctx), flow: false },
         { pts: connect(edgeEnd(1280, 60), tMcbIn, { lane: 1235, laneAxis: 'x' }, ctx), flow: true },
         { pts: connect(tMcbOut, tLampIn, {}, ctx), flow: true },
         { pts: connect(tLampOut, edgeEnd(1280, 680), { lane: 1255, laneAxis: 'x' }, ctx), flow: 'n' },
@@ -1507,11 +1515,17 @@ export function createElectricDeco(variant = 'home') {
 
   const gradId = `deco-lg-${variant}-${layoutIdx}-${uid}`;
 
-  // Wires & flow paths
+  // Wires & flow paths (PE grounding wires rendered statically in var(--accent-ground) matching canvas/WiringSymbols)
+  const peAnchors = (layout.anchors || []).filter(a => a && a.type === 'Socket' && a.term === 'pe');
   const wiresHtml = layout.wires.map((wire, idx) => {
     const d = route(wire.pts, 14);
     const delay = idx % 2 === 1 ? ' style="animation-delay: -0.6s;"' : '';
-    const trace = `<path class="deco-trace" d="${d}"/>`;
+    const startPt = wire.pts && wire.pts[0];
+    const isPeWire = wire.flow === false && startPt && peAnchors.some(a =>
+      Math.hypot(a.p[0] - startPt[0], a.p[1] - startPt[1]) <= 0.5
+    );
+    const traceAttr = isPeWire ? ' data-wire-role="pe" style="stroke: var(--accent-ground, #22c55e);"' : '';
+    const trace = `<path class="deco-trace" d="${d}"${traceAttr}/>`;
     let flow = '';
     if (wire.flow === true) {
       flow = `<path class="deco-flow" d="${d}"${delay}/>`;

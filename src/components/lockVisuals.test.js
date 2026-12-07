@@ -1,7 +1,14 @@
 // Test Suite: Tampilan Rantai & Gembok Kartu Terkunci + Logika Animasi Pembukaan Sekali Saja
 import assert from 'node:assert';
 import fs from 'node:fs';
-import { getLockOverlayHTML, runUnlockAnimations } from './lockVisuals.js';
+import {
+  getLockOverlayHTML,
+  buildChainArm,
+  syncLockOverlay,
+  initLockOverlays,
+  disconnectLockOverlayObserver,
+  runUnlockAnimations
+} from './lockVisuals.js';
 import {
   initProgressFromStore,
   markLockedSeen,
@@ -145,6 +152,55 @@ const styleCss = fs.readFileSync(new URL('../style.css', import.meta.url), 'utf8
 check(styleCss.includes('top: 46%;') && styleCss.includes('bottom: auto;'), 'style.css memindah siluet .alat-card > .sil ke kanan-tengah agar tidak tertutup tombol');
 check(styleCss.includes('lockPadlockShake') && styleCss.includes('lockShackleOpen') && styleCss.includes('lockLinkDrop'), 'style.css memuat keyframe lengkap animasi gembok & rantai putus');
 check(styleCss.includes('lockFadeOut'), 'style.css menyediakan transisi pudar 200ms untuk prefers-reduced-motion');
+
+// G. Verifikasi pemetaan SVG 1:1 tanpa distorsi, jumlah mata rantai berbasis panjang lengan, & cleanup ResizeObserver
+check(!cardHtml.includes('preserveAspectRatio="none"') && !miniHtml.includes('preserveAspectRatio="none"'), 'SVG rantai tidak lagi memakai preserveAspectRatio="none"');
+check(cardHtml.includes('<filter id="lock-shadow-') && cardHtml.includes('<mask id="lock-mask-'), 'SVG rantai memakai 1 filter bayangan bersama dan mask zona aman teks');
+
+const shortArm = buildChainArm(100, 30, 10, 10, { armSign: -1, isUpper: true });
+const longArm = buildChainArm(200, 30, 10, 340, { armSign: -1, isUpper: false });
+const shortCount = (shortArm.match(/class="lock-link"/g) || []).length;
+const longCount = (longArm.match(/class="lock-link"/g) || []).length;
+check(longCount > shortCount && shortCount >= 4, `Jumlah mata rantai proporsional terhadap panjang lengan (pendek=${shortCount}, panjang=${longCount})`);
+
+// Mock sinkronisasi viewBox 1:1 & ResizeObserver
+{
+  let observedTarget = null;
+  let disconnected = 0;
+  const PrevRO = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    observe(el) { observedTarget = el; }
+    disconnect() { disconnected++; }
+  };
+
+  try {
+    const attrs = {};
+    const mockSvg = {
+      setAttribute: (k, v) => { attrs[k] = v; },
+      innerHTML: ''
+    };
+    const mockOverlay = {
+      offsetWidth: 420,
+      offsetHeight: 310,
+      isConnected: true,
+      classList: { contains: () => false },
+      getAttribute: (k) => (k === 'data-lock-uid' ? '999' : null),
+      querySelector: (sel) => (sel === '.lock-chains-svg' ? mockSvg : null),
+      parentElement: null
+    };
+    const mockContainer = {
+      querySelectorAll: (sel) => (sel === '.lock-overlay' ? [mockOverlay] : [])
+    };
+    initLockOverlays(mockContainer);
+    check(attrs.viewBox === '0 0 420 310' && attrs.preserveAspectRatio === 'xMidYMid meet', 'syncLockOverlay menyetel viewBox 1:1 sesuai ukuran piksel overlay');
+    check(observedTarget === mockOverlay, 'initLockOverlays memasang ResizeObserver pada overlay');
+    check(mockSvg.innerHTML.includes('class="lock-link"'), 'syncLockOverlay menggambar ulang mata rantai sesuai dimensi aktual');
+    disconnectLockOverlayObserver(mockOverlay);
+    check(disconnected === 1, 'disconnectLockOverlayObserver memutus ResizeObserver agar bebas kebocoran');
+  } finally {
+    globalThis.ResizeObserver = PrevRO;
+  }
+}
 
 console.log('------------------------------------------------------------');
 console.log(`Semua pengujian lockVisuals lolos: ${passed} / ${passed}`);
