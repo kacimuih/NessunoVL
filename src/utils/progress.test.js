@@ -7,9 +7,7 @@ import {
 } from '../data/stages.js';
 import * as progressModule from './progress.js';
 import {
-  hashPin,
-  hasTeacherPin,
-  validateNewTeacherPin,
+  TEACHER_PIN,
   initProgressFromStore,
   getStageStatus,
   isJobsheetUnlocked,
@@ -20,8 +18,7 @@ import {
   getOverallProgress,
   resetAllLearningProgress,
   verifyTeacherPin,
-  setTeacherUnlockAll,
-  setTeacherPin
+  setTeacherUnlockAll
 } from './progress.js';
 
 console.log('🧪 Menjalankan pengujian progress & kunci fitur...');
@@ -33,9 +30,9 @@ function check(cond, msg) {
   console.log(`  ✅ ${msg}`);
 }
 
-function makeMockStore(initial = {}) {
+function makeMockStore(initial = {}, { withRemove = false } = {}) {
   const map = new Map(Object.entries(initial));
-  return {
+  const api = {
     _map: map,
     get(k, d) {
       return map.has(k) ? map.get(k) : d;
@@ -52,6 +49,10 @@ function makeMockStore(initial = {}) {
       }
     }
   };
+  if (withRemove) {
+    api.remove = (k) => map.delete(k);
+  }
+  return api;
 }
 
 function makeState() {
@@ -61,15 +62,17 @@ function makeState() {
     jobsheetValidation: {},
     materiDibaca: [],
     unlockedSeen: [],
-    unlockAll: false,
-    teacherPinHash: ''
+    unlockAll: false
   };
 }
 
-// 1. Konfigurasi STAGES & tidak adanya PIN bawaan
+// 1. Konfigurasi STAGES & PIN tetap Mode Guru
 check(STAGES.length === 4, 'STAGES mendefinisikan 4 tahap utama');
 check(ALWAYS_OPEN_VIEWS.includes('preset_demo') && ALWAYS_OPEN_VIEWS.includes('settings'), 'preset_demo dan settings selalu terbuka');
-check(!Object.prototype.hasOwnProperty.call(progressModule, 'DEFAULT_TEACHER_PIN_HASH'), 'DEFAULT_TEACHER_PIN_HASH sudah dihapus');
+check(TEACHER_PIN === '99999', 'TEACHER_PIN tetap bernilai 99999');
+for (const removedExport of ['DEFAULT_TEACHER_PIN_HASH', 'hashPin', 'hasTeacherPin', 'validateNewTeacherPin', 'setTeacherPin']) {
+  check(!Object.prototype.hasOwnProperty.call(progressModule, removedExport), `Fungsi/konstanta lama ${removedExport} sudah dihapus`);
+}
 
 // 2. Pengguna baru (localStorage kosong): hanya materi/home/settings/splash/preset_demo terbuka
 {
@@ -146,7 +149,7 @@ check(!Object.prototype.hasOwnProperty.call(progressModule, 'DEFAULT_TEACHER_PIN
     troubleshootProgress: '[]',
     unlockedSeen: '12345',
     unlockAll: 'invalid',
-    teacherPinHash: 'pendek'
+    teacherPinHash: 'legacy-hash'
   });
   const s = makeState();
   initProgressFromStore(s, brokenStore);
@@ -154,7 +157,7 @@ check(!Object.prototype.hasOwnProperty.call(progressModule, 'DEFAULT_TEACHER_PIN
   check(Array.isArray(s.materiDibaca) && s.materiDibaca.length === 0, 'materiDibaca JSON rusak fallback aman ke []');
   check(Object.keys(s.jobsheetProgress).length === 0, 'jobsheetProgress non-objek fallback aman ke {}');
   check(Object.keys(s.troubleshootProgress).length === 0, 'troubleshootProgress array fallback aman ke {}');
-  check(s.unlockAll === false && s.teacherPinHash === '', 'unlockAll & teacherPinHash rusak kembali kosong tanpa PIN bawaan');
+  check(s.unlockAll === false && !('teacherPinHash' in s), 'unlockAll rusak kembali false dan teacherPinHash lama tidak dimuat ke state');
 }
 
 // 5. Migrasi murid lama dengan progres Jobsheet sudah terisi
@@ -170,41 +173,32 @@ check(!Object.prototype.hasOwnProperty.call(progressModule, 'DEFAULT_TEACHER_PIN
   check(isViewAllowed('canvas_free', {}, s) === true, 'Murid lama dengan 3 Jobsheet langsung terbuka Merakit Bebas');
 }
 
-// 6. Mode Guru (tanpa PIN bawaan, validasi PIN kuat, & kompatibilitas PIN lama) + Reset Progres
+// 6. Mode Guru (PIN tetap 99999 + unlockAll) & Pembersihan key lama + Reset Progres
 {
   const store = makeMockStore();
   const s = makeState();
   initProgressFromStore(s, store);
 
-  check(hasTeacherPin(s) === false, 'Pengguna baru belum memiliki PIN guru tersimpan');
-  check(verifyTeacherPin('2026', s) === false, 'Tidak ada PIN bawaan (PIN lama 2026 ditolak)');
-  check(verifyTeacherPin('', s) === false, 'PIN kosong ditolak saat belum ada hash');
-
-  // Penolakan PIN pendek dan PIN lemah
-  for (const weakPin of ['12345', '000000', '123456', '654321', '111111', '2026', 'guru', 'password']) {
-    check(!validateNewTeacherPin(weakPin).valid && setTeacherPin(weakPin, s, store) === false, `PIN lemah/pendek ditolak: ${weakPin}`);
+  check(verifyTeacherPin('99999') === true, 'verifyTeacherPin menerima PIN tetap 99999');
+  check(verifyTeacherPin('99999 ') === true, 'verifyTeacherPin memangkas spasi berlebih pada 99999');
+  for (const wrongPin of ['', '1234', '999999', '2026']) {
+    check(verifyTeacherPin(wrongPin) === false, `PIN salah ditolak: "${wrongPin}"`);
   }
-  check(hasTeacherPin(s) === false, 'Penolakan PIN lemah tidak menyimpan hash apapun');
-
-  // Pembuatan PIN valid -> disimpan hanya sebagai hash
-  check(setTeacherPin('849271', s, store) === true, 'PIN valid diterima dan tersimpan');
-  check(hasTeacherPin(s) === true && s.teacherPinHash === hashPin('849271') && !s.teacherPinHash.includes('849271'), 'Hash PIN valid tersimpan tanpa plaintext');
-  check(verifyTeacherPin('2026', s) === false && verifyTeacherPin('999999', s) === false, 'PIN salah dan PIN bawaan lama tetap ditolak');
-  check(verifyTeacherPin('849271', s) === true, 'PIN yang baru dibuat terverifikasi');
+  check(s.unlockAll === false, 'Verifikasi PIN saja tidak mengubah status unlockAll');
 
   setTeacherUnlockAll(true, s, store);
+  check(s.unlockAll === true && store.get('unlockAll') === 'true', 'unlockAll diaktifkan lewat setTeacherUnlockAll');
   check(isViewAllowed('canvas_free', {}, s) === true && isViewAllowed('troubleshoot', {}, s) === true && isJobsheetUnlocked('js8', s) === true, 'Mode Guru membuka semua fitur & Jobsheet');
-  check(setTeacherPin('778899', s, store) === true, 'Ganti PIN guru valid memperbarui hash');
-  check(verifyTeacherPin('849271', s) === false && verifyTeacherPin('778899', s) === true, 'PIN baru aktif menggantikan PIN lama');
 
   setTeacherUnlockAll(false, s, store);
+  check(s.unlockAll === false && store.get('unlockAll') === 'false', 'unlockAll dimatikan lewat setTeacherUnlockAll');
   check(isViewAllowed('troubleshoot', {}, s) === false, 'Mematikan Mode Guru mengembalikan penguncian sesuai progres asli');
 
-  // Pengguna lama yang sudah memiliki teacherPinHash tersimpan di localStorage tetap terbaca
-  const legacyStore = makeMockStore({ teacherPinHash: hashPin('7788') });
-  const legacyState = makeState();
-  initProgressFromStore(legacyState, legacyStore);
-  check(hasTeacherPin(legacyState) === true && verifyTeacherPin('7788', legacyState) === true, 'Murid lama dengan teacherPinHash tersimpan tetap terverifikasi');
+  // Pembersihan data lama teacherPinHash bila store menyediakan remove()
+  const storeWithRemove = makeMockStore({ teacherPinHash: 'abc123' }, { withRemove: true });
+  const cleanedState = makeState();
+  initProgressFromStore(cleanedState, storeWithRemove);
+  check(storeWithRemove.get('teacherPinHash', null) === null, 'initProgressFromStore menghapus key lama teacherPinHash bila storeApi.remove tersedia');
 
   markMateriRead('k3lh', s, store);
   s.jobsheetProgress.js1 = 'done';

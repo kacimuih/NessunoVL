@@ -109,7 +109,6 @@ export const state = {
   lockedSeen: [],
   unlockAnimDone: [],
   unlockAll: false,
-  teacherPinHash: '',
 
   // Lab Canvas & Wiring State
   canvas: {

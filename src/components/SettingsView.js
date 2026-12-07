@@ -2,11 +2,8 @@ import { updateState, state, navigate, applyBgmSettings, store } from '../main.j
 import { playUIClick } from '../utils/audioFeedback.js';
 import { showConfirmDialog, showAlertDialog, showAppDialog, showToast } from '../utils/appDialog.js';
 import {
-  hasTeacherPin,
-  validateNewTeacherPin,
   verifyTeacherPin,
   setTeacherUnlockAll,
-  setTeacherPin,
   resetAllLearningProgress
 } from '../utils/progress.js';
 import { resolveAssetUrl } from '../data/realisticAssets.js';
@@ -885,13 +882,10 @@ export function renderSettingsView() {
         <div class="setting-row">
           <div class="setting-info">
             <h4>Mode Guru ${state.unlockAll ? '<span class="lock-teacher-pill"><i class="bi bi-unlock-fill"></i> Aktif</span>' : ''}</h4>
-            <p>Buka semua modul, Jobsheet, dan Trouble Shoot sementara dengan PIN guru untuk demonstrasi kelas.${!hasTeacherPin(state) ? ' <strong>Belum ada PIN tersimpan</strong> — buat PIN terlebih dahulu saat mengaktifkan.' : ''}</p>
+            <p>Buka semua modul, Jobsheet, dan Trouble Shoot untuk demonstrasi kelas. Masukkan PIN guru untuk mengaktifkan.</p>
           </div>
           <div class="setting-control" style="display: flex; gap: 8px; flex-wrap: wrap;">
             ${state.unlockAll ? `
-              <button class="btn-context" id="btn-teacher-change-pin" style="border: 1px solid var(--border-color); padding: 8px 14px;">
-                <i class="bi bi-key"></i> Ubah PIN
-              </button>
               <button class="btn-context delete" id="btn-teacher-toggle" style="border: 1px solid var(--color-error); padding: 8px 14px;">
                 <i class="bi bi-lock"></i> Matikan Mode Guru
               </button>
@@ -1062,7 +1056,7 @@ export function renderSettingsView() {
     });
   }
 
-  // Mode Guru toggle & Ubah PIN
+  // Mode Guru toggle
   const btnTeacherToggle = document.getElementById('btn-teacher-toggle');
   if (btnTeacherToggle) {
     btnTeacherToggle.addEventListener('click', () => {
@@ -1072,16 +1066,8 @@ export function renderSettingsView() {
         showToast('Mode Guru dimatikan. Kunci bertahap aktif kembali.', 2600);
         renderSettingsView();
       } else {
-        openTeacherPinModal(hasTeacherPin(state) ? 'unlock' : 'setup');
+        openTeacherPinModal();
       }
-    });
-  }
-
-  const btnTeacherChangePin = document.getElementById('btn-teacher-change-pin');
-  if (btnTeacherChangePin) {
-    btnTeacherChangePin.addEventListener('click', () => {
-      playUIClick();
-      openTeacherPinModal(hasTeacherPin(state) ? 'change' : 'setup');
     });
   }
 
@@ -1089,46 +1075,9 @@ export function renderSettingsView() {
   autoStartTour('settings');
 }
 
-function openTeacherPinModal(mode = 'unlock') {
+function openTeacherPinModal() {
   const existing = document.getElementById('teacher-pin-overlay');
   if (existing) existing.remove();
-
-  const isSetup = mode === 'setup';
-  const isChange = mode === 'change';
-  const isCreateOrChange = isSetup || isChange;
-
-  const title = isSetup
-    ? 'Buat PIN Guru'
-    : (isChange ? 'Ubah PIN Mode Guru' : 'Aktifkan Mode Guru');
-  const desc = isSetup
-    ? 'Buat PIN guru baru untuk pertama kali (minimal 6 karakter, bukan kombinasi yang mudah ditebak).'
-    : (isChange
-      ? 'Masukkan PIN lama lalu tentukan PIN baru (minimal 6 karakter).'
-      : 'Masukkan PIN guru untuk membuka semua tahap latihan dan Trouble Shoot.');
-  const submitLabel = isSetup
-    ? 'Simpan & Aktifkan'
-    : (isChange ? 'Simpan PIN' : 'Buka Semua Fitur');
-
-  const fieldsHtml = `
-    ${isChange ? `
-      <div class="lock-pin-field">
-        <label for="teacher-pin-old">PIN Lama</label>
-        <input type="password" id="teacher-pin-old" class="lock-pin-input" autocomplete="off" placeholder="Masukkan PIN guru saat ini" />
-      </div>
-    ` : ''}
-    <div class="lock-pin-field">
-      <label for="teacher-pin-input">${isCreateOrChange ? 'PIN Guru Baru' : 'PIN Guru'}</label>
-      <input type="password" id="teacher-pin-input" class="lock-pin-input" autocomplete="off" placeholder="${isCreateOrChange ? 'Minimal 6 karakter (huruf/angka)' : 'Masukkan PIN guru'}" />
-    </div>
-    ${isCreateOrChange ? `
-      <div class="lock-pin-field">
-        <label for="teacher-pin-confirm">Konfirmasi PIN Baru</label>
-        <input type="password" id="teacher-pin-confirm" class="lock-pin-input" autocomplete="off" placeholder="Ketik ulang PIN baru" />
-      </div>
-    ` : ''}
-    <p class="lock-pin-hint">PIN tersimpan lokal di perangkat ini dalam bentuk hash. Jika lupa, hapus data situs atau kunci <code>teacherPinHash</code> di penyimpanan browser.</p>
-    <p class="lock-pin-error" id="teacher-pin-error" role="alert" hidden></p>
-  `;
 
   const overlay = document.createElement('div');
   overlay.id = 'teacher-pin-overlay';
@@ -1136,33 +1085,29 @@ function openTeacherPinModal(mode = 'unlock') {
   overlay.innerHTML = `
     <div class="vr-dialog vr-info lock-pin-dialog" role="dialog" aria-modal="true" aria-labelledby="lock-pin-title">
       <div class="lock-pin-hero">
-        <div class="lock-pin-icon-ring"><i class="bi ${isChange ? 'bi-key-fill' : 'bi-shield-lock-fill'}"></i></div>
-        <h3 class="vr-title" id="lock-pin-title">${title}</h3>
-        <p class="lock-pin-subtitle">${desc}</p>
+        <div class="lock-pin-icon-ring"><i class="bi bi-shield-lock-fill"></i></div>
+        <h3 class="vr-title" id="lock-pin-title">Aktifkan Mode Guru</h3>
+        <p class="lock-pin-subtitle">Masukkan PIN guru untuk membuka semua tahap latihan dan Trouble Shoot.</p>
       </div>
       <div class="vr-body lock-pin-body">
-        ${fieldsHtml}
+        <div class="lock-pin-field">
+          <label for="teacher-pin-input">PIN Guru</label>
+          <input type="password" id="teacher-pin-input" class="lock-pin-input" inputmode="numeric" autocomplete="off" autofocus placeholder="PIN guru" />
+        </div>
+        <p class="lock-pin-error" id="teacher-pin-error" role="alert" hidden></p>
       </div>
       <div class="vr-actions">
         <button type="button" class="vr-btn-secondary" id="btn-pin-cancel">Batal</button>
-        <button type="button" class="vr-btn-primary-info" id="btn-pin-submit">${submitLabel}</button>
+        <button type="button" class="vr-btn-primary-info" id="btn-pin-submit">Buka Semua Fitur</button>
       </div>
     </div>
   `;
 
   document.body.appendChild(overlay);
-  const oldInputEl = overlay.querySelector('#teacher-pin-old');
   const inputEl = overlay.querySelector('#teacher-pin-input');
-  const confirmEl = overlay.querySelector('#teacher-pin-confirm');
   const errEl = overlay.querySelector('#teacher-pin-error');
   const btnCancel = overlay.querySelector('#btn-pin-cancel');
   const btnSubmit = overlay.querySelector('#btn-pin-submit');
-
-  const showError = (msg, focusTarget) => {
-    errEl.textContent = msg;
-    errEl.hidden = false;
-    if (focusTarget) focusTarget.focus();
-  };
 
   const closeModal = () => {
     document.removeEventListener('keydown', onKey);
@@ -1171,46 +1116,11 @@ function openTeacherPinModal(mode = 'unlock') {
 
   const handleSubmit = () => {
     const val = (inputEl.value || '').trim();
-
-    if (isCreateOrChange) {
-      if (isChange) {
-        const oldVal = (oldInputEl?.value || '').trim();
-        if (!verifyTeacherPin(oldVal, state)) {
-          showError('PIN lama tidak cocok. Periksa kembali PIN saat ini.', oldInputEl);
-          if (oldInputEl) oldInputEl.value = '';
-          return;
-        }
-      }
-
-      const check = validateNewTeacherPin(val);
-      if (!check.valid) {
-        showError(check.reason, inputEl);
-        return;
-      }
-
-      const confirmVal = (confirmEl?.value || '').trim();
-      if (val !== confirmVal) {
-        showError('Konfirmasi PIN tidak cocok. Ketik ulang PIN yang sama.', confirmEl);
-        if (confirmEl) confirmEl.value = '';
-        return;
-      }
-
-      setTeacherPin(val, state, store);
-      if (isSetup) {
-        setTeacherUnlockAll(true, state, store);
-        closeModal();
-        showToast('PIN guru dibuat & Mode Guru aktif — seluruh fitur terbuka.', 2800);
-        renderSettingsView();
-      } else {
-        closeModal();
-        showToast('PIN guru berhasil diperbarui.', 2600);
-      }
-      return;
-    }
-
-    if (!verifyTeacherPin(val, state)) {
-      showError('PIN tidak cocok. Periksa kembali PIN guru.', inputEl);
+    if (!verifyTeacherPin(val)) {
+      errEl.textContent = 'PIN salah. Coba lagi.';
+      errEl.hidden = false;
       inputEl.value = '';
+      inputEl.focus();
       return;
     }
 
@@ -1233,15 +1143,13 @@ function openTeacherPinModal(mode = 'unlock') {
     if (e.target === overlay) closeModal();
   });
   btnSubmit.addEventListener('click', handleSubmit);
-  [oldInputEl, inputEl, confirmEl].filter(Boolean).forEach((el) => {
-    el.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        handleSubmit();
-      }
-    });
+  inputEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleSubmit();
+    }
   });
-  requestAnimationFrame(() => (oldInputEl || inputEl).focus());
+  requestAnimationFrame(() => inputEl.focus());
 }
 
 function escapeHtml(str) {

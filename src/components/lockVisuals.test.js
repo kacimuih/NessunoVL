@@ -58,8 +58,7 @@ function makeState() {
     unlockedSeen: [],
     lockedSeen: [],
     unlockAnimDone: [],
-    unlockAll: false,
-    teacherPinHash: ''
+    unlockAll: false
   };
 }
 
